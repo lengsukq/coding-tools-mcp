@@ -1,32 +1,9 @@
-use std::io::{self, Write};
+use std::fmt::Write as _;
 
 use serde_json::Value;
 
 use crate::mcp::server::SharedState;
-use crate::tunnel::append_profile_log;
-
-/// Zero-allocation writer that counts serialized JSON bytes without buffering a `Vec<u8>`.
-struct CountingWriter(usize);
-
-impl Write for CountingWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-pub(super) fn serialized_json_len(value: &Value) -> usize {
-    let mut counter = CountingWriter(0);
-    if serde_json::to_writer(&mut counter, value).is_ok() {
-        counter.0
-    } else {
-        0
-    }
-}
+use crate::tunnel::{append_profile_log, append_profile_log_block};
 
 #[derive(Debug, Clone)]
 pub(super) struct RpcRequestMeta {
@@ -37,7 +14,9 @@ pub(super) struct RpcRequestMeta {
 }
 
 impl RpcRequestMeta {
-    pub fn from_body(body: &Value) -> Self {
+    /// Construct metadata using the raw HTTP body byte length already received by Axum,
+    /// avoiding a redundant full JSON serialization pass per incoming request.
+    pub fn from_body_with_len(body: &Value, request_bytes: usize) -> Self {
         Self {
             request_id: body.get("id").cloned().unwrap_or(Value::Null),
             method: body
@@ -51,7 +30,7 @@ impl RpcRequestMeta {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
-            request_bytes: serialized_json_len(body),
+            request_bytes,
         }
     }
 
@@ -95,13 +74,15 @@ pub(super) fn record_response(
         meta.is_tool_call(),
         is_error,
     );
-    log_rpc_completion(state, profile_id, session_id, meta, response_bytes);
-    log_exec_result(profile_id, session_id, meta, response);
+    let mut block = String::with_capacity(256);
+    append_rpc_completion_lines(&mut block, state, session_id, meta, response_bytes);
+    append_exec_result_line(&mut block, session_id, meta, response);
+    append_profile_log_block(profile_id, "mcp-requests.log", &block);
 }
 
-fn log_rpc_completion(
+fn append_rpc_completion_lines(
+    out: &mut String,
     state: &SharedState,
-    profile_id: &str,
     session_id: Option<&str>,
     meta: &RpcRequestMeta,
     response_bytes: usize,
@@ -111,18 +92,15 @@ fn log_rpc_completion(
         .get("repeated_bytes")
         .and_then(Value::as_u64)
         .unwrap_or_default();
-    append_profile_log(
-        profile_id,
-        "mcp-requests.log",
-        &format!(
-            "[rpc] completed session={} id={} method={} tool={} response_bytes={} repeated_bytes={}",
-            session_id.unwrap_or("none"),
-            meta.request_id,
-            meta.method,
-            meta.tool_name,
-            response_bytes,
-            repeated_bytes
-        ),
+    let _ = writeln!(
+        out,
+        "[rpc] completed session={} id={} method={} tool={} response_bytes={} repeated_bytes={}",
+        session_id.unwrap_or("none"),
+        meta.request_id,
+        meta.method,
+        meta.tool_name,
+        response_bytes,
+        repeated_bytes
     );
 
     if let Some(block) = audit
@@ -130,24 +108,36 @@ fn log_rpc_completion(
         .and_then(Value::as_array)
         .and_then(|blocks| blocks.last())
     {
-        append_profile_log(
-            profile_id,
-            "mcp-requests.log",
-            &format!(
-                "[context-audit] kind={} bytes={} hash={} repeated={} total_bytes={} repeated_bytes={}",
-                block.get("kind").and_then(Value::as_str).unwrap_or("unknown"),
-                block.get("bytes").and_then(Value::as_u64).unwrap_or_default(),
-                block.get("hash").and_then(Value::as_str).unwrap_or("unknown"),
-                block.get("repeated").and_then(Value::as_bool).unwrap_or(false),
-                audit.get("total_bytes").and_then(Value::as_u64).unwrap_or_default(),
-                repeated_bytes
-            ),
+        let _ = writeln!(
+            out,
+            "[context-audit] kind={} bytes={} hash={} repeated={} total_bytes={} repeated_bytes={}",
+            block
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown"),
+            block
+                .get("bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            block
+                .get("hash")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown"),
+            block
+                .get("repeated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            audit
+                .get("total_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            repeated_bytes
         );
     }
 }
 
-fn log_exec_result(
-    profile_id: &str,
+fn append_exec_result_line(
+    out: &mut String,
     session_id: Option<&str>,
     meta: &RpcRequestMeta,
     response: &Value,
@@ -178,18 +168,15 @@ fn log_exec_result(
         .and_then(|result| result.get("isError"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    append_profile_log(
-        profile_id,
-        "mcp-requests.log",
-        &format!(
-            "[exec] session={} id={} tool={} is_error={} status={} termination_reason={} exit_code={}",
-            session_id.unwrap_or("none"),
-            meta.request_id,
-            meta.tool_name,
-            is_error,
-            status,
-            termination_reason,
-            exit_code
-        ),
+    let _ = writeln!(
+        out,
+        "[exec] session={} id={} tool={} is_error={} status={} termination_reason={} exit_code={}",
+        session_id.unwrap_or("none"),
+        meta.request_id,
+        meta.tool_name,
+        is_error,
+        status,
+        termination_reason,
+        exit_code
     );
 }

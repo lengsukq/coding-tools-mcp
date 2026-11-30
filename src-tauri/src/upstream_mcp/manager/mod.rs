@@ -466,8 +466,25 @@ pub fn validate_and_normalize_server(
     Ok(())
 }
 
-pub(super) fn effective_settings(override_snap: Option<&AppSettings>) -> AppSettings {
-    override_snap
-        .cloned()
-        .unwrap_or_else(AppSettings::load_or_default)
+pub(super) enum SettingsRef<'a> {
+    Borrowed(&'a AppSettings),
+    Owned(Arc<AppSettings>),
+}
+
+impl std::ops::Deref for SettingsRef<'_> {
+    type Target = AppSettings;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(settings) => settings,
+            Self::Owned(settings) => settings.as_ref(),
+        }
+    }
+}
+
+pub(super) fn effective_settings(override_snap: Option<&AppSettings>) -> SettingsRef<'_> {
+    match override_snap {
+        Some(settings) => SettingsRef::Borrowed(settings),
+        None => SettingsRef::Owned(AppSettings::load_shared_or_default()),
+    }
 }

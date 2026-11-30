@@ -41,6 +41,17 @@ impl Harness {
         })
     }
 
+    /// Hot-path constructor when `workspace_root` is already canonicalized (e.g. from `Workspace`).
+    /// Skips redundant `canonicalize` and defers `create_dir_all` until a write occurs.
+    pub fn for_canonical_workspace(workspace_root: PathBuf, harness_root: PathBuf) -> Self {
+        let workspace_id = workspace_id(&workspace_root);
+        Self {
+            workspace_root,
+            workspace_id,
+            store: HarnessStore::new_lazy(harness_root),
+        }
+    }
+
     pub fn default_root() -> HarnessResult<PathBuf> {
         let root = dirs::data_local_dir()
             .or_else(dirs::data_dir)

@@ -20,7 +20,7 @@ pub use diff::snapshot_text_files;
 pub use exec_snapshot::{
     capture_exec_before_snapshot, finalize_exec_snapshot_review, ExecBeforeSnapshot,
 };
-pub use git_scan::direct_git_repositories;
+pub use git_scan::{direct_git_repositories, is_git_repository_root};
 pub(crate) use store::review_summary;
 pub use store::{
     attach_operation, attach_session, cleanup_expired, delete_review, find_review, issue_token,
@@ -28,9 +28,7 @@ pub use store::{
 };
 
 use diff::change_file_from_bytes;
-use git_scan::{
-    git_blobs_at_head, git_head, git_repo_changes, is_git_repository_root, prefixed_review_path,
-};
+use git_scan::{git_blobs_at_head, git_head, git_repo_changes, prefixed_review_path};
 use store::{fresh_token, persist_change_set, workspace_key, PersistChangeSetInput};
 
 const MAX_WORKSPACE_REVIEW_FILES: usize = 500;

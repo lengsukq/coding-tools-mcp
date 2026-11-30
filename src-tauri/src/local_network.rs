@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-#[cfg(windows)]
 use std::sync::{Mutex, OnceLock};
 
 use axum::http::HeaderMap;
@@ -359,10 +358,34 @@ const DEFAULT_ROUTE_PROBES: &[&str] = &[
     "172.16.0.1:80",
 ];
 
+const INTERFACE_CACHE_TTL_MS: u64 = 30_000;
+
+struct CachedInterfaceSnapshot {
+    at_ms: u64,
+    custom_cidrs: Vec<Ipv4Cidr>,
+    custom_probes: Vec<String>,
+    local_ips: Vec<Ipv4Addr>,
+    iface_entries: Vec<(Ipv4Addr, bool)>,
+}
+
 fn collect_local_lan_ipv4s_with_interfaces(
     custom_cidrs: &[Ipv4Cidr],
     custom_probes: &[String],
 ) -> (Vec<Ipv4Addr>, Vec<(Ipv4Addr, bool)>) {
+    static CACHE: OnceLock<Mutex<Option<CachedInterfaceSnapshot>>> = OnceLock::new();
+    let now_ms = crate::util::time::unix_now_ms();
+    let slot = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = slot.lock() {
+        if let Some(cached) = guard.as_ref() {
+            if now_ms.saturating_sub(cached.at_ms) <= INTERFACE_CACHE_TTL_MS
+                && cached.custom_cidrs.as_slice() == custom_cidrs
+                && cached.custom_probes.as_slice() == custom_probes
+            {
+                return (cached.local_ips.clone(), cached.iface_entries.clone());
+            }
+        }
+    }
+
     let iface_entries = platform_interface_ipv4s(custom_cidrs);
     let mut found = Vec::<Ipv4Addr>::new();
     let mut seen = HashSet::<Ipv4Addr>::new();
@@ -389,14 +412,32 @@ fn collect_local_lan_ipv4s_with_interfaces(
         push_unique(ip);
     }
 
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(CachedInterfaceSnapshot {
+            at_ms: now_ms,
+            custom_cidrs: custom_cidrs.to_vec(),
+            custom_probes: custom_probes.to_vec(),
+            local_ips: found.clone(),
+            iface_entries: iface_entries.clone(),
+        });
+    }
+
     (found, iface_entries)
 }
 
 /// Enumerate active private LAN + virtual SD-WAN (EasyTier, Tailscale, ZeroTier, WireGuard)
 /// IPv4 addresses across macOS, Windows, and Linux.
 pub fn local_lan_ipv4_addrs_with_subnets(extra_subnets: &[String]) -> Vec<Ipv4Addr> {
+    collect_announce_targets(extra_subnets).0
+}
+
+/// Collect lightweight periodic-announce targets: active local IPv4s plus explicit single-IP
+/// seed hosts from `extra_subnets`. Never expands CIDR ranges into hundreds of unicast IPs.
+pub fn collect_announce_targets(extra_subnets: &[String]) -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
     let mut custom_cidrs = Vec::new();
     let mut custom_probes = Vec::new();
+    let mut explicit_seed_ips = Vec::new();
+    let mut seen_seeds = HashSet::new();
     for raw in extra_subnets {
         for token in raw.split([',', ';', '\n', '\r']) {
             match parse_subnet_or_seed(token) {
@@ -410,6 +451,9 @@ pub fn local_lan_ipv4_addrs_with_subnets(extra_subnets: &[String]) -> Vec<Ipv4Ad
                             custom_cidrs.push(cidr);
                         }
                         custom_probes.push(format!("{ip}:{}", port.unwrap_or(28765)));
+                        if seen_seeds.insert(ip) {
+                            explicit_seed_ips.push(ip);
+                        }
                     }
                 }
                 Err(_) => {}
@@ -417,15 +461,18 @@ pub fn local_lan_ipv4_addrs_with_subnets(extra_subnets: &[String]) -> Vec<Ipv4Ad
         }
     }
 
-    collect_local_lan_ipv4s_with_interfaces(&custom_cidrs, &custom_probes).0
+    let local_ips = collect_local_lan_ipv4s_with_interfaces(&custom_cidrs, &custom_probes).0;
+    let local_ip_set: HashSet<Ipv4Addr> = local_ips.iter().copied().collect();
+    explicit_seed_ips.retain(|ip| !local_ip_set.contains(ip));
+    (local_ips, explicit_seed_ips)
 }
 
-/// Collect `/24` or user-specified unicast UDP discovery targets and explicit HTTP seed targets
-/// for EasyTier / Tailscale / WireGuard virtual TUN interfaces and cross-subnet configurations.
-pub fn collect_overlay_discovery_targets(
+/// Collect active local IPv4s, `/24` or user-specified unicast UDP discovery targets, and
+/// explicit/CIDR HTTP seed targets in a single interface/routing pass for active `discover` scans.
+pub fn collect_discover_targets(
     extra_subnets: &[String],
     default_port: u16,
-) -> (Vec<Ipv4Addr>, Vec<(String, u16)>) {
+) -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>, Vec<(String, u16)>) {
     const MAX_UNICAST_HOSTS: usize = 1024;
     const MAX_HTTP_SEEDS: usize = 256;
 
@@ -522,6 +569,16 @@ pub fn collect_overlay_discovery_targets(
         }
     }
 
+    (local_ips, unicast_hosts, seeds)
+}
+
+/// Collect `/24` or user-specified unicast UDP discovery targets and explicit HTTP seed targets
+/// for EasyTier / Tailscale / WireGuard virtual TUN interfaces and cross-subnet configurations.
+pub fn collect_overlay_discovery_targets(
+    extra_subnets: &[String],
+    default_port: u16,
+) -> (Vec<Ipv4Addr>, Vec<(String, u16)>) {
+    let (_, unicast_hosts, seeds) = collect_discover_targets(extra_subnets, default_port);
     (unicast_hosts, seeds)
 }
 
@@ -812,5 +869,19 @@ mod tests {
         let name = default_device_name();
         assert!(!name.trim().is_empty());
         assert!(!name.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn announce_targets_skip_cidr_expansion_but_keep_explicit_seed_ips() {
+        let extra = vec![
+            "10.144.144.0/24".to_string(),
+            "10.0.111.100:28765".to_string(),
+        ];
+        let (_, explicit_seeds) = collect_announce_targets(&extra);
+        assert_eq!(explicit_seeds, vec![Ipv4Addr::new(10, 0, 111, 100)]);
+
+        let (_, unicast_hosts, http_seeds) = collect_discover_targets(&extra, 28765);
+        assert!(unicast_hosts.len() >= 250);
+        assert!(http_seeds.len() >= 250);
     }
 }

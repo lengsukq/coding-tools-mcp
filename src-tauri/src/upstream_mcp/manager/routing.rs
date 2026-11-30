@@ -137,11 +137,13 @@ impl UpstreamHub {
         if is_proxy_meta_tool(tool_name) {
             return true;
         }
-        self.resolve_facade_tool(tool_name, settings_override)
-            .is_some()
-            || self
-                .resolve_direct_tool(tool_name, settings_override)
-                .is_some()
+        let settings = effective_settings(settings_override);
+        let cfg = &settings.upstream_mcp;
+        if !cfg.enabled {
+            return false;
+        }
+        let index = self.cached_direct_index(cfg);
+        index.facade_map.contains_key(tool_name) || index.route_map.contains_key(tool_name)
     }
 }
 

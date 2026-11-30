@@ -186,6 +186,26 @@ fn compact_read_only_tool_skips_planning_state_disk_read() {
 }
 
 #[test]
+fn standalone_mutating_success_does_not_create_uninitialized_planning_state() {
+    let (workspace, _harness, ctx) = context();
+    let ctx = ctx.with_tool_profile("compact");
+    let state_path = workspace
+        .path()
+        .join(crate::planning::PLANNING_RELATIVE_PATH);
+    assert!(!state_path.exists());
+
+    let output = call_tool(&ctx, "exec_command", &json!({"cmd": "pwd"}));
+    assert_eq!(
+        output["ok"], true,
+        "unexpected exec_command output: {output}"
+    );
+    assert!(
+        !state_path.exists(),
+        "successful standalone exec_command should not create planning/state.json when Planning is unused"
+    );
+}
+
+#[test]
 fn history_validation_is_mutating_only_when_repairing() {
     assert!(!mutating_tool_call(
         "history_session_validate",

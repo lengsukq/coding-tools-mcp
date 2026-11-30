@@ -430,6 +430,19 @@ fn finish_counts_response_bytes_identically_to_compact_json_serialization() {
     });
     let finished = call.finish(Some("ws-1".into()), &response);
     assert_eq!(finished.response_bytes, expected);
+
+    let mut precomputed = ToolAuditCall::new(ToolAuditInput {
+        request_id: &json!(100),
+        tool_name: "read_file",
+        session_id: Some("sess-bytes"),
+        auth_method: "oauth",
+        client_id: None,
+        request_bytes: 64,
+        body: &call_body,
+    });
+    precomputed.set_response_bytes(expected as usize);
+    let finished_precomputed = precomputed.finish(Some("ws-1".into()), &response);
+    assert_eq!(finished_precomputed.response_bytes, expected);
 }
 
 #[test]

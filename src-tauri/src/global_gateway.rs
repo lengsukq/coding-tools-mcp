@@ -26,6 +26,13 @@ enum HealDecision {
 }
 
 impl TunnelHealthTracker {
+    /// Only run the public HTTPS probe when recovering from a debounced outage
+    /// while the child process remained alive; in steady online state or when
+    /// the child already exited, `evaluate` ignores `public_healthy`.
+    fn needs_public_health_probe(&self, child_alive: bool) -> bool {
+        child_alive && self.was_offline
+    }
+
     /// Debounce transient network blips: require `OFFLINE_DEBOUNCE_THRESHOLD`
     /// consecutive offline observations before entering outage state, never
     /// kill a live process during an outage (so `loginFailExit = false` can
@@ -286,12 +293,16 @@ pub async fn heal_tunnel_if_needed() {
     let frp_cfg = frp::global_frp_server_config(&config, &settings, None);
     let network_online =
         probe_frp_server_reachable(&frp_cfg.server_addr, frp_cfg.server_port).await;
-    let public_healthy = if network_online && !public_url.trim().is_empty() {
+    let needs_public_probe = HEALTH_TRACKER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .needs_public_health_probe(child_alive);
+    let public_healthy = if network_online && needs_public_probe && !public_url.trim().is_empty() {
         check_url(&HEALTH_CLIENT, &public_mcp_url(&public_url))
             .await
             .0
     } else {
-        false
+        true
     };
 
     let decision = HEALTH_TRACKER
@@ -557,18 +568,24 @@ mod tests {
     #[test]
     fn health_tracker_debounces_outages_and_heals_on_recovery() {
         let mut tracker = TunnelHealthTracker::default();
+        assert!(!tracker.needs_public_health_probe(true));
+        assert!(!tracker.needs_public_health_probe(false));
         // Single transient blip does not trigger restart or mark prolonged outage.
         assert_eq!(tracker.evaluate(true, false, false), HealDecision::NoOp);
+        assert!(!tracker.needs_public_health_probe(true));
         assert_eq!(tracker.evaluate(true, true, false), HealDecision::NoOp);
 
         // Two consecutive offline checks enter outage, never killing live process.
         assert_eq!(tracker.evaluate(true, false, false), HealDecision::NoOp);
         assert_eq!(tracker.evaluate(true, false, false), HealDecision::NoOp);
+        assert!(tracker.needs_public_health_probe(true));
+        assert!(!tracker.needs_public_health_probe(false));
         // Once back online, unhealthy live process heals once; healthy process does not thrash.
         assert_eq!(
             tracker.evaluate(true, true, false),
             HealDecision::RestartTunnel
         );
+        assert!(!tracker.needs_public_health_probe(true));
         assert_eq!(tracker.evaluate(true, true, true), HealDecision::NoOp);
 
         // Dead child while online immediately triggers recovery.

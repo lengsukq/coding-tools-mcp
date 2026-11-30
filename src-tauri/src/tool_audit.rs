@@ -96,6 +96,7 @@ pub(crate) struct ToolAuditCall {
     auth_method: String,
     client_id: Option<String>,
     request_bytes: u64,
+    response_bytes: Option<u64>,
     execution_host: Option<String>,
     source_peer: Option<String>,
 }
@@ -208,6 +209,7 @@ impl ToolAuditCall {
             auth_method: safe_auth_method(auth_method),
             client_id: client_id.map(|value| bounded_visible_text(value, 128)),
             request_bytes: request_bytes as u64,
+            response_bytes: None,
             execution_host: None,
             source_peer: None,
         }
@@ -227,10 +229,18 @@ impl ToolAuditCall {
         self.execution_host = host.map(|v| bounded_visible_text(&v, 128));
     }
 
+    /// Record precomputed serialized response byte length so `finish` avoids
+    /// walking and re-serializing the entire JSON response tree a second time.
+    pub(crate) fn set_response_bytes(&mut self, bytes: usize) {
+        self.response_bytes = Some(bytes as u64);
+    }
+
     pub(super) fn finish(self, workspace_id: Option<String>, response: &Value) -> ToolAuditRecord {
-        let response_bytes = serialized_json_bytes(response)
-            .map(|bytes| bytes as u64)
-            .unwrap_or_default();
+        let response_bytes = self.response_bytes.unwrap_or_else(|| {
+            serialized_json_bytes(response)
+                .map(|bytes| bytes as u64)
+                .unwrap_or_default()
+        });
         let (outcome, error_category) = classify_outcome(response);
         let structured = response
             .get("result")

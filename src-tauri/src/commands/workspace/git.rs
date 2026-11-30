@@ -80,7 +80,7 @@ fn is_excluded_git_path(path: &str, ignored_prefixes: &[String]) -> bool {
     })
 }
 
-/// Parse `git status --porcelain=v2 --branch -z --untracked-files=all` output
+/// Parse `git status --porcelain=v2 --branch -z --untracked-files=normal` output
 /// in a single pass, replacing separate `branch`, `rev-list`, `diff`, and `ls-files` calls.
 fn parse_porcelain_v2_status(stdout: &[u8], ignored_prefixes: &[String]) -> ParsedGitStatus {
     let mut parsed = ParsedGitStatus::default();
@@ -159,7 +159,7 @@ fn inspect_repository_status(
             "--porcelain=v2",
             "--branch",
             "-z",
-            "--untracked-files=all",
+            "--untracked-files=normal",
         ],
     )
     .map(|bytes| parse_porcelain_v2_status(&bytes, ignored_prefixes))
@@ -195,11 +195,7 @@ fn compute_workspace_git_summary(root: PathBuf) -> WorkspaceGitSummary {
         })
         .collect::<Vec<_>>();
 
-    let root_is_git = run_git_trimmed(&root, &["rev-parse", "--show-toplevel"])
-        .and_then(|path| PathBuf::from(path).canonicalize().ok())
-        .zip(root.canonicalize().ok())
-        .is_some_and(|(reported, actual)| reported == actual);
-    if !root_is_git {
+    if !crate::review::is_git_repository_root(&root) {
         return WorkspaceGitSummary {
             available: false,
             branch: None,
@@ -237,10 +233,11 @@ mod tests {
             "1 .M N... 100644 100644 100644 aaa bbb src/lib.rs\0",
             "2 R. N... 100644 100644 100644 aaa bbb R100 src/new name.rs\0src/old name.rs\0",
             "? docs/new.md\0",
-            "? node_modules/pkg/index.js\0",
-            "? .build/debug/app.swiftmodule\0",
-            "? DerivedData/Build/Intermediates.noindex/foo.o\0",
-            "? subrepo/file.rs\0",
+            "? new-feature/\0",
+            "? node_modules/\0",
+            "? .build/\0",
+            "? DerivedData/\0",
+            "? subrepo/\0",
             "u UU N... 100644 100644 100644 100644 a b c conflict.rs\0",
         );
 
@@ -248,7 +245,7 @@ mod tests {
         assert_eq!(parsed.branch.as_deref(), Some("main"));
         assert_eq!(parsed.ahead, 3);
         assert_eq!(parsed.behind, 2);
-        assert_eq!(parsed.changed_files, 4);
+        assert_eq!(parsed.changed_files, 5);
         assert!(!parsed.is_initial);
     }
 

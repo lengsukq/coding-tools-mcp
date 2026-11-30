@@ -84,6 +84,16 @@ pub(super) fn record_execution_ledger(
         .map(|action| format!("{name}:{action}"))
         .unwrap_or_else(|| name.to_string());
 
+    // Avoid creating `.coding-tools/planning/state.json` (plus lock + atomic write)
+    // on every standalone succeeding tool call in workspaces that have not initialized Planning.
+    if succeeded
+        && task_id.is_none()
+        && history_checkpoint_ref.is_none()
+        && !ctx.workspace.root().join(PLANNING_RELATIVE_PATH).exists()
+    {
+        return;
+    }
+
     let _ = PlanningService::new(ctx.workspace.root()).record_execution(ExecutionLedgerUpdate {
         task_id,
         last_tool: Some(last_tool),

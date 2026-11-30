@@ -3,7 +3,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::error::AppResult;
-use crate::util::fs::{atomic_write_bytes, lock_file as acquire_file_lock};
+use crate::util::fs::{
+    atomic_write_bytes, atomic_write_bytes_relaxed, lock_file as acquire_file_lock,
+};
 
 use super::migration::normalize_legacy_state;
 use super::{PlanningState, PLANNING_RELATIVE_PATH, PLANNING_SCHEMA_VERSION};
@@ -70,6 +72,13 @@ impl PlanningStore {
         Ok(())
     }
 
+    fn write_unlocked_relaxed(&self, state: &PlanningState) -> AppResult<()> {
+        let mut payload = serde_json::to_vec_pretty(state)?;
+        payload.push(b'\n');
+        atomic_write_bytes_relaxed(&self.path, &payload)?;
+        Ok(())
+    }
+
     pub fn load(&self) -> AppResult<PlanningState> {
         self.load_unlocked()
     }
@@ -94,6 +103,19 @@ impl PlanningStore {
         state.revision = state.revision.saturating_add(1);
         let result = mutate(&mut state)?;
         self.write_unlocked(&state)?;
+        Ok(result)
+    }
+
+    /// Atomic update without blocking `fsync` for high-frequency execution ledger writes.
+    pub fn update_relaxed<R>(
+        &self,
+        mutate: impl FnOnce(&mut PlanningState) -> AppResult<R>,
+    ) -> AppResult<R> {
+        let _lock = acquire_file_lock(&self.lock_path())?;
+        let mut state = self.load_unlocked()?;
+        state.revision = state.revision.saturating_add(1);
+        let result = mutate(&mut state)?;
+        self.write_unlocked_relaxed(&state)?;
         Ok(result)
     }
 }

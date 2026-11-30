@@ -585,14 +585,19 @@ impl AppSettings {
     }
 
     pub fn load_or_default() -> Self {
-        crate::data::DataStore::read_file(|data| Ok(Self::from_data(data))).unwrap_or_else(|_| {
-            Self {
+        Self::load_shared_or_default().as_ref().clone()
+    }
+
+    /// Zero-clone hot-path accessor backed by `DataStore`'s file-stamped `Arc<AppSettings>` cache.
+    pub fn load_shared_or_default() -> std::sync::Arc<Self> {
+        crate::data::DataStore::cached_settings().unwrap_or_else(|_| {
+            std::sync::Arc::new(Self {
                 global_executable_paths: default_global_executable_paths(),
                 global_permission_mode: default_global_permission_mode(),
                 global_allowed_commands: default_global_allowed_commands(),
                 allow_local_noauth: true,
                 ..Self::default()
-            }
+            })
         })
     }
 

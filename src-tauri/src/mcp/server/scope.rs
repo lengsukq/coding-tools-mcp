@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use crate::lan_peer::{
     federated_workspace_descriptors, format_remote_workspace_scope, identity_from_settings,
@@ -15,23 +17,16 @@ pub(super) enum ResolvedToolWorkspace {
     },
 }
 
-fn self_device_id(state: &GatewayState) -> (AppSettings, String) {
-    match state.settings_snapshot() {
-        Some(settings) => {
-            let (lan, _) = identity_from_settings(Some(&settings));
-            (settings, lan.device_id)
-        }
-        None => {
-            let settings = AppSettings::load_or_default();
-            let device_id =
-                if crate::lan_peer::identity::valid_device_id(&settings.lan_federation.device_id) {
-                    settings.lan_federation.device_id.clone()
-                } else {
-                    identity_from_settings(None).0.device_id
-                };
-            (settings, device_id)
-        }
-    }
+fn self_device_id(state: &GatewayState) -> (Arc<AppSettings>, String) {
+    let settings = state.effective_settings();
+    let device_id =
+        if crate::lan_peer::identity::valid_device_id(&settings.lan_federation.device_id) {
+            settings.lan_federation.device_id.clone()
+        } else {
+            let override_snap = state.settings_snapshot();
+            identity_from_settings(override_snap.as_ref()).0.device_id
+        };
+    (settings, device_id)
 }
 
 /// Best-effort routing attribution for a tools/call audit record. This helper
@@ -154,7 +149,11 @@ pub(super) fn resolve_tool_workspace(
         let target = parse_workspace_scope(&raw_scope, &self_id).map_err(|e| e.to_rpc_error())?;
         return match target {
             WorkspaceTarget::Local(local_id) => state
-                .workspace_by_id(session_id.unwrap_or("request-scoped"), &local_id)
+                .workspace_by_id_with_settings(
+                    session_id.unwrap_or("request-scoped"),
+                    &local_id,
+                    settings.as_ref(),
+                )
                 .map(|ctx| ResolvedToolWorkspace::Local(Box::new(ctx)))
                 .map_err(|error| error.to_rpc_error()),
             WorkspaceTarget::Remote {
@@ -172,13 +171,15 @@ pub(super) fn resolve_tool_workspace(
     if let Some(session_id) = session_id {
         if let Some(selected) = state.sessions.current(session_id).active_workspace_id {
             match parse_workspace_scope(&selected, &self_id) {
-                Ok(WorkspaceTarget::Local(_)) => match state.active_workspace(session_id) {
-                    Ok(request) => return Ok(ResolvedToolWorkspace::Local(Box::new(request))),
-                    Err(error) if error.code != "WORKSPACE_NOT_SELECTED" => {
-                        return Err(error.to_rpc_error())
+                Ok(WorkspaceTarget::Local(_)) => {
+                    match state.active_workspace_with_settings(session_id, settings.as_ref()) {
+                        Ok(request) => return Ok(ResolvedToolWorkspace::Local(Box::new(request))),
+                        Err(error) if error.code != "WORKSPACE_NOT_SELECTED" => {
+                            return Err(error.to_rpc_error())
+                        }
+                        Err(_) => {}
                     }
-                    Err(_) => {}
-                },
+                }
                 Ok(WorkspaceTarget::Remote {
                     device_id,
                     workspace_id,
@@ -300,7 +301,7 @@ pub(super) fn attach_gateway_server_info(
     };
     let (settings, self_id) = self_device_id(state);
     let device_name = if !settings.lan_federation.device_name.trim().is_empty() {
-        settings.lan_federation.device_name
+        settings.lan_federation.device_name.clone()
     } else {
         crate::local_network::default_device_name()
     };

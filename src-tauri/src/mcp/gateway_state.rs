@@ -125,6 +125,20 @@ impl GatewayState {
             .clone()
     }
 
+    /// Return the active `Arc<AppSettings>` (test override or cached production settings)
+    /// without cloning settings/secrets on production requests.
+    pub fn effective_settings(&self) -> Arc<AppSettings> {
+        if let Some(override_settings) = self
+            .settings_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            return Arc::new(override_settings.clone());
+        }
+        AppSettings::load_shared_or_default()
+    }
+
     #[cfg(test)]
     pub fn is_test_override(&self) -> bool {
         self.settings_override
@@ -192,7 +206,8 @@ impl GatewayState {
             ));
         }
         let profile = self.registry.resolve(workspace_id)?;
-        let context = self.build_request_context(session_id, profile)?;
+        let global = self.effective_settings();
+        let context = self.build_request_context(session_id, profile, global.as_ref())?;
         if !self
             .sessions
             .select(session_id, context.workspace_id.clone())
@@ -205,9 +220,19 @@ impl GatewayState {
         Ok(context)
     }
 
+    #[cfg(test)]
     pub fn active_workspace(
         &self,
         session_id: &str,
+    ) -> Result<WorkspaceRequestContext, GatewayError> {
+        let global = self.effective_settings();
+        self.active_workspace_with_settings(session_id, global.as_ref())
+    }
+
+    pub fn active_workspace_with_settings(
+        &self,
+        session_id: &str,
+        global: &AppSettings,
     ) -> Result<WorkspaceRequestContext, GatewayError> {
         let scope = self.sessions.current(session_id);
         let workspace_id = scope.active_workspace_id.ok_or_else(|| {
@@ -217,7 +242,7 @@ impl GatewayState {
             )
         })?;
         match self.registry.resolve(&workspace_id) {
-            Ok(profile) => self.build_request_context(session_id, profile),
+            Ok(profile) => self.build_request_context(session_id, profile, global),
             Err(error) => {
                 self.sessions.clear_selection(session_id);
                 Err(error)
@@ -230,22 +255,30 @@ impl GatewayState {
         session_id: &str,
         workspace_id: &str,
     ) -> Result<WorkspaceRequestContext, GatewayError> {
+        let global = self.effective_settings();
+        self.workspace_by_id_with_settings(session_id, workspace_id, global.as_ref())
+    }
+
+    pub fn workspace_by_id_with_settings(
+        &self,
+        session_id: &str,
+        workspace_id: &str,
+        global: &AppSettings,
+    ) -> Result<WorkspaceRequestContext, GatewayError> {
         let profile = self.registry.resolve(workspace_id)?;
-        self.build_request_context(session_id, profile)
+        self.build_request_context(session_id, profile, global)
     }
 
     fn build_request_context(
         &self,
         session_id: &str,
         profile: WorkspaceProfile,
+        global: &AppSettings,
     ) -> Result<WorkspaceRequestContext, GatewayError> {
-        let global = self
-            .settings_snapshot()
-            .unwrap_or_else(AppSettings::load_or_default);
         let workspace = Workspace::new(profile.path.clone().into()).map_err(|error| {
             GatewayError::invalid("WORKSPACE_UNAVAILABLE", error.message().to_string())
         })?;
-        let policy = PolicySettings::from_runtime_and_global(&profile.runtime, &global);
+        let policy = PolicySettings::from_runtime_and_global(&profile.runtime, global);
         let executable_paths = merge_executable_paths(
             &profile.runtime.executable_paths,
             &global.global_executable_paths,

@@ -18,8 +18,8 @@ use super::LAN_PROTOCOL_VERSION;
 
 pub const LAN_DISCOVERY_UDP_PORT: u16 = 28767;
 const MULTICAST_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 67);
-const BEACON_INTERVAL_SECS: u64 = 8;
-const DISCOVERED_TTL_MS: u64 = 35_000;
+const BEACON_INTERVAL_SECS: u64 = 20;
+const DISCOVERED_TTL_MS: u64 = 75_000;
 const MAX_DISCOVERED_PEERS: usize = 256;
 const OVERLAY_PROBE_CONCURRENCY: usize = 32;
 
@@ -340,11 +340,15 @@ fn bind_discovery_socket() -> Option<UdpSocket> {
     UdpSocket::from_std(std_sock).ok()
 }
 
-fn build_local_beacon_with_settings(settings: &AppSettings, kind: &str) -> Option<Vec<u8>> {
+fn build_local_beacon_with_settings(
+    settings: &AppSettings,
+    kind: &str,
+) -> Option<(String, Vec<u8>)> {
     if !settings.lan_federation.enabled {
         return None;
     }
     let (lan, fingerprint) = ensure_local_identity().ok()?;
+    let device_id = lan.device_id.clone();
     let packet = BeaconPacket {
         protocol: LAN_PROTOCOL_VERSION.to_string(),
         kind: kind.to_string(),
@@ -358,25 +362,47 @@ fn build_local_beacon_with_settings(settings: &AppSettings, kind: &str) -> Optio
         computer_use_supported: cfg!(target_os = "macos"),
         sent_at_ms: unix_now_ms(),
     };
-    serde_json::to_vec(&packet).ok()
+    serde_json::to_vec(&packet)
+        .ok()
+        .map(|bytes| (device_id, bytes))
 }
 
-async fn broadcast_beacon(socket: &UdpSocket, kind: &str) {
+async fn broadcast_beacon(socket: &UdpSocket, kind: &str) -> Option<String> {
     let settings = AppSettings::load_or_default();
-    let Some(bytes) = build_local_beacon_with_settings(&settings, kind) else {
-        return;
-    };
+    let (device_id, bytes) = build_local_beacon_with_settings(&settings, kind)?;
     let extra_subnets = settings.lan_federation.extra_subnets.clone();
     let local_port = settings.global_gateway.local_port;
-    let Ok((local_ips, unicast_ips, seed_hosts)) = tokio::task::spawn_blocking(move || {
-        let local_ips = local_network::local_lan_ipv4_addrs_with_subnets(&extra_subnets);
-        let (unicast_ips, seed_hosts) =
-            local_network::collect_overlay_discovery_targets(&extra_subnets, local_port);
-        (local_ips, unicast_ips, seed_hosts)
+    let is_discover = kind == "discover";
+    let paired_ipv4s: Vec<Ipv4Addr> = settings
+        .lan_federation
+        .paired_peers
+        .iter()
+        .filter(|p| p.enabled)
+        .flat_map(|p| {
+            std::iter::once(p.host.as_str()).chain(p.addresses.iter().map(String::as_str))
+        })
+        .filter_map(|host| host.trim().parse::<Ipv4Addr>().ok())
+        .collect();
+
+    let Ok((local_ips, unicast_ips, seed_ips)) = tokio::task::spawn_blocking(move || {
+        if is_discover {
+            let (local_ips, unicast_ips, seed_hosts) =
+                local_network::collect_discover_targets(&extra_subnets, local_port);
+            let seed_ips = seed_hosts
+                .into_iter()
+                .filter_map(|(host, _)| host.parse::<Ipv4Addr>().ok())
+                .collect();
+            (local_ips, unicast_ips, seed_ips)
+        } else {
+            // Periodic `announce` stays lightweight: never sweep whole `/24` CIDRs every tick.
+            let (local_ips, explicit_seed_ips) =
+                local_network::collect_announce_targets(&extra_subnets);
+            (local_ips, Vec::new(), explicit_seed_ips)
+        }
     })
     .await
     else {
-        return;
+        return Some(device_id);
     };
 
     let mut targets = Vec::new();
@@ -396,19 +422,19 @@ async fn broadcast_beacon(socket: &UdpSocket, kind: &str) {
         let directed = Ipv4Addr::new(octets[0], octets[1], octets[2], 255);
         push_target(SocketAddr::from((directed, LAN_DISCOVERY_UDP_PORT)));
     }
-    if kind == "discover" {
-        for host_ip in unicast_ips {
-            push_target(SocketAddr::from((host_ip, LAN_DISCOVERY_UDP_PORT)));
-        }
+    for host_ip in unicast_ips {
+        push_target(SocketAddr::from((host_ip, LAN_DISCOVERY_UDP_PORT)));
     }
-    for (seed_host, _) in seed_hosts {
-        if let Ok(ip) = seed_host.parse::<Ipv4Addr>() {
-            push_target(SocketAddr::from((ip, LAN_DISCOVERY_UDP_PORT)));
-        }
+    for seed_ip in seed_ips {
+        push_target(SocketAddr::from((seed_ip, LAN_DISCOVERY_UDP_PORT)));
+    }
+    for peer_ip in paired_ipv4s {
+        push_target(SocketAddr::from((peer_ip, LAN_DISCOVERY_UDP_PORT)));
     }
     for target in targets {
         let _ = socket.send_to(&bytes, target).await;
     }
+    Some(device_id)
 }
 
 /// Concurrently probe explicit seed hosts and configured cross-subnet / EasyTier CIDRs
@@ -500,10 +526,14 @@ async fn run_discovery_loop(
         *guard = None;
         return;
     };
-    broadcast_beacon(&socket, "discover").await;
+    let mut local_device_id = broadcast_beacon(&socket, "discover")
+        .await
+        .unwrap_or_default();
 
     let mut ticker = tokio::time::interval(Duration::from_secs(BEACON_INTERVAL_SECS));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Avoid an immediate redundant announce right after the startup discover burst.
+    ticker.tick().await;
     let mut buf = [0u8; 2048];
 
     loop {
@@ -512,18 +542,31 @@ async fn run_discovery_loop(
                 break;
             }
             Some(()) = nudge_rx.recv() => {
-                broadcast_beacon(&socket, "discover").await;
+                if let Some(id) = broadcast_beacon(&socket, "discover").await {
+                    local_device_id = id;
+                }
             }
             _ = ticker.tick() => {
-                broadcast_beacon(&socket, "announce").await;
+                if let Some(id) = broadcast_beacon(&socket, "announce").await {
+                    local_device_id = id;
+                }
             }
             recv = socket.recv_from(&mut buf) => {
                 let Ok((len, src_addr)) = recv else {
                     continue;
                 };
-                let packet = buf[..len].to_vec();
+                // Fast-path filter on the async task: drop foreign/self-loopback packets
+                // without spawning a blocking worker or cloning `AppSettings`.
+                let Ok(beacon) = serde_json::from_slice::<BeaconPacket>(&buf[..len]) else {
+                    continue;
+                };
+                if beacon.protocol != LAN_PROTOCOL_VERSION
+                    || (!local_device_id.is_empty() && beacon.device_id == local_device_id)
+                {
+                    continue;
+                }
                 let reply = tokio::task::spawn_blocking(move || {
-                    handle_received_beacon(&packet, src_addr)
+                    handle_received_beacon(beacon, src_addr)
                 })
                 .await
                 .ok()
@@ -536,8 +579,22 @@ async fn run_discovery_loop(
     }
 }
 
-fn handle_received_beacon(packet: &[u8], src_addr: std::net::SocketAddr) -> Option<Vec<u8>> {
+fn handle_received_beacon(beacon: BeaconPacket, src_addr: std::net::SocketAddr) -> Option<Vec<u8>> {
+    if beacon.protocol != LAN_PROTOCOL_VERSION {
+        return None;
+    }
     let settings_check = AppSettings::load_or_default();
+    let owned_local_id;
+    let local_device_id =
+        if super::identity::valid_device_id(&settings_check.lan_federation.device_id) {
+            settings_check.lan_federation.device_id.as_str()
+        } else {
+            owned_local_id = ensure_local_identity().ok()?.0.device_id;
+            owned_local_id.as_str()
+        };
+    if beacon.device_id == local_device_id {
+        return None;
+    }
     let paired_hosts: Vec<String> = settings_check
         .lan_federation
         .paired_peers
@@ -549,14 +606,6 @@ fn handle_received_beacon(packet: &[u8], src_addr: std::net::SocketAddr) -> Opti
         &settings_check.lan_federation.extra_subnets,
         &paired_hosts,
     ) {
-        return None;
-    }
-    let beacon = serde_json::from_slice::<BeaconPacket>(packet).ok()?;
-    if beacon.protocol != LAN_PROTOCOL_VERSION {
-        return None;
-    }
-    let (local_cfg, _) = ensure_local_identity().ok()?;
-    if beacon.device_id == local_cfg.device_id {
         return None;
     }
     let host = match src_addr.ip() {
@@ -587,7 +636,7 @@ fn handle_received_beacon(packet: &[u8], src_addr: std::net::SocketAddr) -> Opti
     });
 
     if beacon.kind == "discover" {
-        return build_local_beacon_with_settings(&settings_check, "announce");
+        return build_local_beacon_with_settings(&settings_check, "announce").map(|(_, b)| b);
     }
     None
 }

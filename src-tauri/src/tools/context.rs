@@ -89,8 +89,7 @@ impl ToolContext {
     ) -> Result<Self, String> {
         let root = workspace.root().to_path_buf();
         let sessions = crate::tools::session::workspace_session_store(&root);
-        let harness = Harness::new(root.clone(), harness_root)
-            .map_err(|err| format!("无法初始化 Harness: {err}"))?;
+        let harness = Harness::for_canonical_workspace(root.clone(), harness_root);
         Ok(Self {
             workspace,
             auth,

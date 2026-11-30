@@ -4,9 +4,9 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::platform::{background_command, platform};
 use crate::tools::git::{run_git_bytes, terminate_child};
@@ -18,6 +18,35 @@ const REVIEW_GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const REVIEW_GIT_BATCH_TIMEOUT: Duration = Duration::from_secs(20);
 const REVIEW_GIT_MAX_STDOUT_BYTES: usize = 8 * 1024 * 1024;
 const REVIEW_GIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const GIT_ROOT_CACHE_TTL: Duration = Duration::from_secs(60);
+const GIT_ROOT_CACHE_MAX_ENTRIES: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DotGitStamp {
+    is_dir: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+struct CachedGitRootEntry {
+    checked_at: Instant,
+    stamp: Option<DotGitStamp>,
+    is_root: bool,
+}
+
+fn dot_git_stamp(path: &Path) -> Option<Option<DotGitStamp>> {
+    if let Ok(meta) = fs::metadata(path.join(".git")) {
+        return Some(Some(DotGitStamp {
+            is_dir: meta.is_dir(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        }));
+    }
+    if path.join("HEAD").is_file() && path.join("objects").is_dir() {
+        return Some(None);
+    }
+    None
+}
 
 pub fn direct_git_repositories(workspace_root: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = fs::read_dir(workspace_root) else {
@@ -121,32 +150,65 @@ pub(super) fn prefixed_review_path(prefix: &str, path: &str) -> String {
     }
 }
 
-pub(super) fn is_git_repository_root(path: &Path) -> bool {
+pub fn is_git_repository_root(path: &Path) -> bool {
     // Most first-level directories are NOT Git repositories. Avoid spawning a
     // Git process for each of them on every workspace status refresh.
     // Linked worktrees use a .git file, and bare repositories have HEAD and
     // objects directly at the root. Both should remain discoverable.
-    if !(path.join(".git").exists()
-        || (path.join("HEAD").is_file() && path.join("objects").is_dir()))
-    {
+    let Some(stamp) = dot_git_stamp(path) else {
         return false;
+    };
+    let Ok(actual) = path.canonicalize() else {
+        return false;
+    };
+
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedGitRootEntry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let now = Instant::now();
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.get(&actual) {
+            if entry.stamp == stamp
+                && now.saturating_duration_since(entry.checked_at) <= GIT_ROOT_CACHE_TTL
+            {
+                return entry.is_root;
+            }
+        }
     }
-    let Ok(output) = run_git_bytes(
-        path,
+
+    let is_root = run_git_bytes(
+        &actual,
         &["rev-parse", "--show-toplevel"],
         REVIEW_GIT_PROBE_TIMEOUT,
         64 * 1024,
-    ) else {
-        return false;
-    };
-    if !output.success {
-        return false;
+    )
+    .ok()
+    .filter(|output| output.success)
+    .and_then(|output| {
+        let reported = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim().to_string());
+        reported.canonicalize().ok()
+    })
+    .is_some_and(|reported| reported == actual);
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= GIT_ROOT_CACHE_MAX_ENTRIES && !guard.contains_key(&actual) {
+            guard.retain(|_, entry| {
+                now.saturating_duration_since(entry.checked_at) <= GIT_ROOT_CACHE_TTL
+            });
+            if guard.len() >= GIT_ROOT_CACHE_MAX_ENTRIES {
+                guard.clear();
+            }
+        }
+        guard.insert(
+            actual,
+            CachedGitRootEntry {
+                checked_at: now,
+                stamp,
+                is_root,
+            },
+        );
     }
-    let reported = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim().to_string());
-    match (reported.canonicalize(), path.canonicalize()) {
-        (Ok(reported), Ok(actual)) => reported == actual,
-        _ => false,
-    }
+
+    is_root
 }
 
 /// Read multiple blob contents at `HEAD` in a single `git cat-file --batch`
@@ -316,17 +378,25 @@ fn git_blob_at_rev(root: &Path, rev: &str, path: &str) -> Vec<u8> {
 }
 
 pub(super) struct GitWorktreePaths {
+    pub(super) head: Option<String>,
     pub(super) dirty_files: BTreeSet<String>,
     pub(super) untracked_dirs: Vec<String>,
 }
 
-/// Inspect dirty tracked paths and top-level untracked entries using `--untracked-files=normal`
-/// so un-gitignored build directories (e.g. `.build/`) collapse to a single directory token and
-/// are pruned before any filesystem traversal occurs.
+/// Inspect `HEAD` OID, dirty tracked paths, and top-level untracked entries in a single
+/// `git status --porcelain=v2 --branch -z --untracked-files=normal` invocation so
+/// un-gitignored build directories (e.g. `.build/`) collapse to a single directory token
+/// and `git rev-parse HEAD` does not need a separate subprocess.
 pub(super) fn git_porcelain_v2_worktree(root: &Path) -> Option<GitWorktreePaths> {
     let output = run_git_bytes(
         root,
-        &["status", "--porcelain=v2", "-z", "--untracked-files=normal"],
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=normal",
+        ],
         REVIEW_GIT_TIMEOUT,
         REVIEW_GIT_MAX_STDOUT_BYTES,
     )
@@ -335,6 +405,7 @@ pub(super) fn git_porcelain_v2_worktree(root: &Path) -> Option<GitWorktreePaths>
         return None;
     }
 
+    let mut head = None;
     let mut dirty_files = BTreeSet::new();
     let mut untracked_dirs = Vec::new();
     let tokens: Vec<&[u8]> = output
@@ -347,6 +418,17 @@ pub(super) fn git_porcelain_v2_worktree(root: &Path) -> Option<GitWorktreePaths>
     while i < tokens.len() {
         let entry = String::from_utf8_lossy(tokens[i]);
         i += 1;
+
+        if let Some(oid) = entry.strip_prefix("# branch.oid ") {
+            let trimmed = oid.trim();
+            if !trimmed.is_empty() && trimmed != "(initial)" {
+                head = Some(trimmed.to_string());
+            }
+            continue;
+        }
+        if entry.starts_with("# ") {
+            continue;
+        }
 
         if let Some(raw_path) = entry.strip_prefix("? ") {
             let normalized = raw_path.replace('\\', "/");
@@ -388,6 +470,7 @@ pub(super) fn git_porcelain_v2_worktree(root: &Path) -> Option<GitWorktreePaths>
     }
 
     Some(GitWorktreePaths {
+        head,
         dirty_files,
         untracked_dirs,
     })

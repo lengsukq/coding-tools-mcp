@@ -93,7 +93,7 @@ mod desktop_shell {
         memory_sample: Result<commands::ui_memory::WebviewMemorySample, ()>,
     }
 
-    fn collect_tray_snapshot(app: &AppHandle) -> TraySnapshot {
+    fn collect_tray_snapshot(app: &AppHandle, full_memory_scan: bool) -> TraySnapshot {
         let compact = commands::window_chrome::is_compact_mode();
         let runtime = app.state::<AppState>().with_runtime(|runtime| {
             runtime.refresh();
@@ -116,7 +116,18 @@ mod desktop_shell {
         let session_store = &app.state::<AppState>().gateway.sessions;
         let active_connections = session_store.active_session_count();
         let reclaimed = session_store.maintenance_stats();
-        let memory_sample = commands::ui_memory::sample_webview_memory().map_err(|_| ());
+        let memory_sample = if full_memory_scan {
+            commands::ui_memory::sample_webview_memory().map_err(|_| ())
+        } else {
+            #[cfg(target_os = "macos")]
+            {
+                Ok(commands::ui_memory::sample_main_process_only_memory())
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                commands::ui_memory::sample_webview_memory().map_err(|_| ())
+            }
+        };
 
         TraySnapshot {
             compact,
@@ -187,9 +198,10 @@ mod desktop_shell {
         let app_for_sample = app.clone();
         tauri::async_runtime::spawn(async move {
             let sample_handle = app_for_sample.clone();
-            let Ok(snapshot) =
-                tauri::async_runtime::spawn_blocking(move || collect_tray_snapshot(&sample_handle))
-                    .await
+            let Ok(snapshot) = tauri::async_runtime::spawn_blocking(move || {
+                collect_tray_snapshot(&sample_handle, true)
+            })
+            .await
             else {
                 return;
             };
@@ -304,16 +316,31 @@ mod desktop_shell {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(120));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 interval.tick().await;
+                let mut compact_webview_settled = false;
                 loop {
                     interval.tick().await;
+                    let compact_now = commands::window_chrome::is_compact_mode()
+                        && app_handle.get_webview_window("main").is_none();
+                    if !compact_now {
+                        compact_webview_settled = false;
+                    }
+                    let full_scan = !compact_webview_settled;
                     let sample_handle = app_handle.clone();
                     let Ok(snapshot) = tauri::async_runtime::spawn_blocking(move || {
-                        collect_tray_snapshot(&sample_handle)
+                        collect_tray_snapshot(&sample_handle, full_scan)
                     })
                     .await
                     else {
                         break;
                     };
+                    if compact_now
+                        && snapshot
+                            .memory_sample
+                            .as_ref()
+                            .is_ok_and(|s| s.webview_process_count == 0)
+                    {
+                        compact_webview_settled = true;
+                    }
                     let app_for_ui = app_handle.clone();
                     if app_handle
                         .run_on_main_thread(move || apply_tray_snapshot(&app_for_ui, snapshot))

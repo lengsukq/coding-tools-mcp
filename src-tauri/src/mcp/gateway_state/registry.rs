@@ -61,6 +61,33 @@ impl WorkspaceRegistry {
     }
 
     pub fn resolve(&self, workspace_id: &str) -> Result<WorkspaceProfile, GatewayError> {
+        if let Some(profiles) = &self.profiles_override {
+            return profiles
+                .iter()
+                .find(|profile| profile.id == workspace_id)
+                .cloned()
+                .ok_or_else(|| {
+                    GatewayError::not_found(
+                        "WORKSPACE_NOT_FOUND",
+                        format!("Workspace 不存在或已被删除: {workspace_id}"),
+                    )
+                });
+        }
+        // Fast path: match persisted profiles directly without cloning every profile
+        // or merging auto-discovered roots on every single tool call.
+        let found = DataStore::read_file(|data| {
+            Ok(data
+                .profiles
+                .iter()
+                .find(|profile| profile.id == workspace_id)
+                .cloned())
+        })
+        .map_err(|error| {
+            GatewayError::internal("WORKSPACE_REGISTRY_UNAVAILABLE", error.to_string())
+        })?;
+        if let Some(profile) = found {
+            return Ok(profile);
+        }
         self.list()
             .map_err(|message| GatewayError::internal("WORKSPACE_REGISTRY_UNAVAILABLE", message))?
             .into_iter()

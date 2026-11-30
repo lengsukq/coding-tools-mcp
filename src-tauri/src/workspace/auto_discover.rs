@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use crate::data::DataStore;
 use crate::error::{AppError, AppResult};
@@ -14,8 +15,19 @@ use crate::workspace::{RuntimeConfig, WorkspaceProfile};
 use super::model::TunnelConfig;
 use super::AuthConfig;
 
-const AUTO_SCAN_CACHE_TTL_MS: u64 = 3_000;
+const AUTO_SCAN_CACHE_TTL_MS: u64 = 30_000;
 const MAX_CHILDREN_PER_ROOT: usize = 512;
+
+fn collect_root_dir_stamps(roots: &[String]) -> Vec<Option<SystemTime>> {
+    roots
+        .iter()
+        .map(|raw| {
+            fs::metadata(expand_user_path(raw))
+                .and_then(|meta| meta.modified())
+                .ok()
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct AutoDiscoverSyncReport {
@@ -155,17 +167,20 @@ pub fn merge_with_cached_auto_roots(
         at_ms: u64,
         roots_key: String,
         existing_len: usize,
+        root_stamps: Vec<Option<SystemTime>>,
         extra: Vec<WorkspaceProfile>,
     }
     static CACHE: OnceLock<Mutex<Option<ScanCache>>> = OnceLock::new();
 
     let now_ms = crate::util::time::unix_now_ms();
     let roots_key = roots.join("\n");
+    let current_stamps = collect_root_dir_stamps(roots);
     let slot = CACHE.get_or_init(|| Mutex::new(None));
     if let Ok(guard) = slot.lock() {
         if let Some(cached) = guard.as_ref() {
             if cached.roots_key == roots_key
                 && cached.existing_len == persisted.len()
+                && cached.root_stamps == current_stamps
                 && now_ms.saturating_sub(cached.at_ms) <= AUTO_SCAN_CACHE_TTL_MS
             {
                 persisted.extend(cached.extra.iter().cloned());
@@ -180,6 +195,7 @@ pub fn merge_with_cached_auto_roots(
             at_ms: now_ms,
             roots_key,
             existing_len: persisted.len(),
+            root_stamps: current_stamps,
             extra: extra.clone(),
         });
     }
@@ -368,5 +384,25 @@ mod tests {
         let mut combined = vec![manual_alpha];
         combined.extend(discovered);
         assert!(discover_unregistered_git_workspaces(&roots, &combined).is_empty());
+    }
+
+    #[test]
+    fn cached_auto_roots_invalidates_immediately_when_new_repo_dir_appears() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let roots = vec![temp.path().to_string_lossy().into_owned()];
+
+        let repo_one = temp.path().join("repo-one");
+        fs::create_dir_all(repo_one.join(".git")).expect("repo-one .git");
+        let first = merge_with_cached_auto_roots(Vec::new(), &roots);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].name, "repo-one");
+
+        // Ensure directory mtime ticks even on coarse filesystems.
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let repo_two = temp.path().join("repo-two");
+        fs::create_dir_all(repo_two.join(".git")).expect("repo-two .git");
+        let second = merge_with_cached_auto_roots(Vec::new(), &roots);
+        assert_eq!(second.len(), 2);
+        assert!(second.iter().any(|p| p.name == "repo-two"));
     }
 }

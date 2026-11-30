@@ -82,38 +82,41 @@ fn is_sane_size(size: &PhysicalSize<u32>) -> bool {
     size.width >= 200 && size.height >= 200 && size.width < 20_000 && size.height < 20_000
 }
 
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn format_memory_sample(
+    sample: crate::platform::process_common::ProcessTreeMemory,
+) -> WebviewMemorySample {
+    WebviewMemorySample {
+        main_mb: (bytes_to_mb(sample.main_bytes) * 10.0).round() / 10.0,
+        webview_mb: (bytes_to_mb(sample.webview_bytes) * 10.0).round() / 10.0,
+        webview_process_count: sample.webview_process_count,
+        supported: true,
+    }
+}
+
+/// Fast single-syscall sample for macOS compact mode when WebKit helpers are already gone.
+#[cfg(target_os = "macos")]
+pub(crate) fn sample_main_process_only_memory() -> WebviewMemorySample {
+    format_memory_sample(crate::platform::macos::process::sample_main_process_memory())
+}
+
 /// Synchronous OS process-tree memory sampler; callers on async/UI threads must
 /// run this inside `spawn_blocking`.
 pub(crate) fn sample_webview_memory() -> AppResult<WebviewMemorySample> {
     #[cfg(windows)]
     {
         let sample = crate::platform::windows::process::sample_process_tree_memory()?;
-        Ok(WebviewMemorySample {
-            main_mb: (bytes_to_mb(sample.main_bytes) * 10.0).round() / 10.0,
-            webview_mb: (bytes_to_mb(sample.webview_bytes) * 10.0).round() / 10.0,
-            webview_process_count: sample.webview_process_count,
-            supported: true,
-        })
+        Ok(format_memory_sample(sample))
     }
     #[cfg(target_os = "macos")]
     {
         let sample = crate::platform::macos::process::sample_process_tree_memory()?;
-        Ok(WebviewMemorySample {
-            main_mb: (bytes_to_mb(sample.main_bytes) * 10.0).round() / 10.0,
-            webview_mb: (bytes_to_mb(sample.webview_bytes) * 10.0).round() / 10.0,
-            webview_process_count: sample.webview_process_count,
-            supported: true,
-        })
+        Ok(format_memory_sample(sample))
     }
     #[cfg(target_os = "linux")]
     {
         let sample = crate::platform::linux::process::sample_process_tree_memory()?;
-        Ok(WebviewMemorySample {
-            main_mb: (bytes_to_mb(sample.main_bytes) * 10.0).round() / 10.0,
-            webview_mb: (bytes_to_mb(sample.webview_bytes) * 10.0).round() / 10.0,
-            webview_process_count: sample.webview_process_count,
-            supported: true,
-        })
+        Ok(format_memory_sample(sample))
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {

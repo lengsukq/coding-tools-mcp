@@ -113,6 +113,21 @@ pub fn terminate_processes_by_image_path(image_path: &Path) -> AppResult<usize> 
     Ok(terminated)
 }
 
+/// Single-syscall memory sample for the current desktop host process only.
+/// Used in compact mode once no WebKit helpers remain, avoiding system-wide PID scans.
+pub fn sample_main_process_memory() -> ProcessTreeMemory {
+    let root = std::process::id();
+    let main_bytes = process_rusage(root)
+        .as_ref()
+        .map(rusage_memory_bytes)
+        .unwrap_or(0);
+    ProcessTreeMemory {
+        main_bytes,
+        webview_bytes: 0,
+        webview_process_count: 0,
+    }
+}
+
 pub fn sample_process_tree_memory() -> AppResult<ProcessTreeMemory> {
     let root = std::process::id();
     let root_rusage = process_rusage(root);
@@ -121,21 +136,41 @@ pub fn sample_process_tree_memory() -> AppResult<ProcessTreeMemory> {
         .map(|info| info.ri_proc_start_abstime)
         .unwrap_or(0);
     let all_pids = super::net::all_pids()?;
-    let descendants: HashSet<u32> = collect_child_pids_from(root, &all_pids)?
-        .into_iter()
-        .collect();
+
+    // Single pass over `proc_pidinfo`: build the parent->children map AND pre-filter
+    // WebKit helper candidates using `pbsi_comm` so we avoid calling
+    // `responsibility_get_pid_responsible_for_pid` on hundreds of unrelated system PIDs.
+    let mut children_by_parent: HashMap<u32, Vec<u32>> = HashMap::with_capacity(all_pids.len());
+    let mut webkit_candidates: Vec<u32> = Vec::new();
+    for &raw_pid in &all_pids {
+        let Ok(pid) = u32::try_from(raw_pid) else {
+            continue;
+        };
+        let Ok(Some(bsd)) = super::net::short_bsd_info(pid) else {
+            continue;
+        };
+        if bsd.ppid != pid {
+            children_by_parent.entry(bsd.ppid).or_default().push(pid);
+        }
+        if pid != root && bsd.is_webkit_comm {
+            webkit_candidates.push(pid);
+        }
+    }
 
     let mut sample = ProcessTreeMemory {
         main_bytes: root_rusage.as_ref().map(rusage_memory_bytes).unwrap_or(0),
         webview_bytes: 0,
         webview_process_count: 0,
     };
+    if webkit_candidates.is_empty() {
+        return Ok(sample);
+    }
 
-    for raw_pid in all_pids {
-        let pid = raw_pid as u32;
-        if pid == root {
-            continue;
-        }
+    let descendants: HashSet<u32> = collect_descendants_bfs(root, &children_by_parent)
+        .into_iter()
+        .collect();
+
+    for pid in webkit_candidates {
         let is_descendant = descendants.contains(&pid);
         // Short-circuit: avoid the extra responsibility lookup when already a direct descendant.
         // Require the current app's exact PID so processes launched by the same terminal/launcher
@@ -266,5 +301,26 @@ mod tests {
             "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
         ));
         assert!(!is_webkit_helper_path("/usr/bin/lsof"));
+    }
+
+    #[test]
+    fn webkit_comm_prefilter_matches_truncated_15_and_16_byte_names() {
+        let mut exact16 = [0i8; 16];
+        for (dst, src) in exact16.iter_mut().zip(b"com.apple.WebKit".iter()) {
+            *dst = *src as i8;
+        }
+        assert!(super::super::net::is_webkit_comm_bytes(&exact16));
+
+        let mut nul15 = [0i8; 16];
+        for (dst, src) in nul15.iter_mut().zip(b"com.apple.WebKi".iter()) {
+            *dst = *src as i8;
+        }
+        assert!(super::super::net::is_webkit_comm_bytes(&nul15));
+
+        let mut other = [0i8; 16];
+        for (dst, src) in other.iter_mut().zip(b"coding-tools".iter()) {
+            *dst = *src as i8;
+        }
+        assert!(!super::super::net::is_webkit_comm_bytes(&other));
     }
 }

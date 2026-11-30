@@ -55,7 +55,22 @@ pub fn find_pid_listening_on_port(port: u16) -> AppResult<Option<u32>> {
     Ok(Some(pid))
 }
 
-pub fn parent_pid(pid: u32) -> AppResult<Option<u32>> {
+#[derive(Debug, Clone, Copy)]
+pub struct ShortBsdInfo {
+    pub ppid: u32,
+    pub is_webkit_comm: bool,
+}
+
+pub(crate) fn is_webkit_comm_bytes(comm: &[i8; 16]) -> bool {
+    let len = comm.iter().position(|&b| b == 0).unwrap_or(comm.len());
+    if len < 15 {
+        return false;
+    }
+    let bytes: [u8; 16] = comm.map(|b| b as u8);
+    bytes[..15].eq_ignore_ascii_case(b"com.apple.webki")
+}
+
+pub fn short_bsd_info(pid: u32) -> AppResult<Option<ShortBsdInfo>> {
     let Ok(raw_pid) = libc::c_int::try_from(pid) else {
         return Ok(None);
     };
@@ -77,7 +92,14 @@ pub fn parent_pid(pid: u32) -> AppResult<Option<u32>> {
         return Ok(None);
     }
     let info = unsafe { info.assume_init() };
-    Ok(Some(info.pbsi_ppid))
+    Ok(Some(ShortBsdInfo {
+        ppid: info.pbsi_ppid,
+        is_webkit_comm: is_webkit_comm_bytes(&info.pbsi_comm),
+    }))
+}
+
+pub fn parent_pid(pid: u32) -> AppResult<Option<u32>> {
+    Ok(short_bsd_info(pid)?.map(|info| info.ppid))
 }
 
 pub fn all_pids() -> AppResult<Vec<i32>> {

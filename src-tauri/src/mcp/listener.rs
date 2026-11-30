@@ -504,14 +504,10 @@ async fn mcp_get(
 }
 
 async fn mcp_discovery(State(state): State<ListenerState>) -> Response {
-    let configured_name = state
-        .gateway
-        .settings_snapshot()
-        .unwrap_or_else(AppSettings::load_or_default)
-        .global_mcp_server_name;
+    let settings = state.gateway.effective_settings();
     (
         [(CACHE_CONTROL, "no-store")],
-        Json(mcp_discovery_payload_for(&configured_name)),
+        Json(mcp_discovery_payload_for(&settings.global_mcp_server_name)),
     )
         .into_response()
 }
@@ -541,12 +537,7 @@ fn reject_upstream_self_loop(
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|v| !v.is_empty())?;
-    let own_device_id = state
-        .gateway
-        .settings_snapshot()
-        .unwrap_or_else(AppSettings::load_or_default)
-        .lan_federation
-        .device_id;
+    let own_device_id = &state.gateway.effective_settings().lan_federation.device_id;
     if own_device_id.is_empty() || origin != own_device_id {
         return None;
     }
@@ -596,6 +587,7 @@ async fn execute_upstream_tool_call(
         handle_gateway_upstream_tool_call_async(&gateway, effective_session_id, body).await;
     let response = gateway_response.body;
     let bytes = Bytes::from(serde_json::to_vec(&response).unwrap_or_else(|_| b"{}".to_vec()));
+    audit_call.set_response_bytes(bytes.len());
     audit_call.set_execution_host(gateway_response.execution_host);
     let _ = tokio::task::spawn_blocking(move || {
         record_tool_call(audit_call, None, &response);
@@ -608,7 +600,7 @@ async fn mcp_post(
     State(state): State<ListenerState>,
     PeerConnectAddr(remote): PeerConnectAddr,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
     let policy = state.policy_snapshot();
     let auth = match authenticate_mcp_request(&policy, state.bind_port, &headers, remote) {
@@ -616,12 +608,24 @@ async fn mcp_post(
         Err(response) => return *response,
     };
 
+    let request_bytes = raw_body.len();
+    let body: Value = match serde_json::from_slice(&raw_body) {
+        Ok(body) => body,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("Failed to parse the request body as JSON: {error}"),
+            )
+                .into_response();
+        }
+    };
+
     // Anti-self-loop guard: reject upstream requests originating from this exact instance.
     if let Some(rejected) = reject_upstream_self_loop(&state, &headers, &body) {
         return rejected;
     }
 
-    let meta = RpcRequestMeta::from_body(&body);
+    let meta = RpcRequestMeta::from_body_with_len(&body, request_bytes);
     let computer_tool = meta.is_tool_call()
         && matches!(
             meta.tool_name.as_str(),
@@ -672,11 +676,13 @@ async fn mcp_post(
 
     // Pure async path for aggregated upstream MCP calls so slow external servers
     // never starve the bounded `spawn_blocking` worker pool.
-    let is_upstream_call = meta.is_tool_call()
-        && state
+    let is_upstream_call = meta.is_tool_call() && {
+        let settings = state.gateway.effective_settings();
+        state
             .gateway
             .upstream
-            .is_upstream_tool_name(&meta.tool_name, state.gateway.settings_snapshot().as_ref());
+            .is_upstream_tool_name(&meta.tool_name, Some(settings.as_ref()))
+    };
     if is_upstream_call {
         return execute_upstream_tool_call(
             &state,
@@ -1021,9 +1027,6 @@ fn execute_and_finalize_rpc(input: RpcExecutionInput<'_>) -> Bytes {
             body,
         })
     });
-    let audit_workspace_id = audit_call
-        .as_ref()
-        .and_then(|_| audit_workspace_hint(gateway, session_id, body));
 
     let gateway_response = handle_gateway_request(gateway, session_id, body);
     let mut response = gateway_response.body;
@@ -1060,13 +1063,14 @@ fn execute_and_finalize_rpc(input: RpcExecutionInput<'_>) -> Bytes {
         );
     }
     if let Some(mut call) = audit_call {
+        call.set_response_bytes(response_bytes);
         call.set_execution_host(gateway_response.execution_host);
         let workspace_id = gateway_response
             .workspace
             .as_ref()
             .map(|workspace| workspace.workspace_id.clone())
             .or(gateway_response.federated_workspace_id)
-            .or(audit_workspace_id);
+            .or_else(|| audit_workspace_hint(gateway, session_id, body));
         record_tool_call(call, workspace_id, &response);
     }
     bytes

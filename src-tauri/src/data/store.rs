@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::error::AppResult;
 use crate::platform::platform;
+use crate::settings::AppSettings;
 
 use super::migrate::{
     data_file_path, load_for_store, load_or_migrate_at, maybe_backup_legacy_files, write_data,
@@ -48,6 +49,7 @@ impl FileStamp {
 struct CachedDataEntry {
     stamp: Option<FileStamp>,
     data: Arc<AppData>,
+    settings: Arc<AppSettings>,
 }
 
 pub(crate) const SHARED_KEYS: &[&str] = &[
@@ -68,7 +70,7 @@ fn data_cache() -> &'static RwLock<HashMap<PathBuf, CachedDataEntry>> {
     CACHED_DATA.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn cache_get(path: &Path) -> Option<Arc<AppData>> {
+fn cache_get_entry(path: &Path) -> Option<CachedDataEntry> {
     let guard = data_cache()
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -76,16 +78,27 @@ fn cache_get(path: &Path) -> Option<Arc<AppData>> {
     match (entry.stamp, FileStamp::from_path(path)) {
         (Some(cached), Some(disk)) if cached != disk => None,
         (None, Some(_)) => None,
-        _ => Some(Arc::clone(&entry.data)),
+        _ => Some(entry.clone()),
     }
 }
 
-fn cache_put(path: &Path, data: Arc<AppData>) {
+fn cache_get(path: &Path) -> Option<Arc<AppData>> {
+    cache_get_entry(path).map(|entry| entry.data)
+}
+
+fn cache_put(path: &Path, data: Arc<AppData>) -> CachedDataEntry {
     let stamp = FileStamp::from_path(path);
+    let settings = Arc::new(AppSettings::from_data(data.as_ref()));
+    let entry = CachedDataEntry {
+        stamp,
+        data,
+        settings,
+    };
     let mut guard = data_cache()
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.insert(path.to_path_buf(), CachedDataEntry { stamp, data });
+    guard.insert(path.to_path_buf(), entry.clone());
+    entry
 }
 
 fn lock_data_file() -> std::sync::MutexGuard<'static, ()> {
@@ -132,6 +145,25 @@ impl DataStore {
     pub fn read_file<R>(f: impl FnOnce(&AppData) -> AppResult<R>) -> AppResult<R> {
         let path = data_file_path()?;
         Self::read_file_at(&path, true, f)
+    }
+
+    /// Return a cached `Arc<AppSettings>` snapshot without deep-cloning settings/secrets.
+    pub fn cached_settings() -> AppResult<Arc<AppSettings>> {
+        let path = data_file_path()?;
+        if let Some(entry) = cache_get_entry(&path) {
+            return Ok(entry.settings);
+        }
+        let entry = {
+            let _guard = lock_data_file();
+            if let Some(entry) = cache_get_entry(&path) {
+                entry
+            } else {
+                let app_root = app_root_for_path(&path)?;
+                let loaded = load_or_migrate_at(&app_root, &path, true)?;
+                cache_put(&path, Arc::new(loaded))
+            }
+        };
+        Ok(entry.settings)
     }
 
     pub fn update_file<R>(f: impl FnOnce(&mut AppData) -> AppResult<R>) -> AppResult<R> {

@@ -9,7 +9,7 @@ pub(super) fn record(
     store: &PlanningStore,
     update: ExecutionLedgerUpdate,
 ) -> AppResult<PlanningState> {
-    store.update(|state| {
+    store.update_relaxed(|state| {
         let focused_plan = state
             .focus_plan_id
             .as_deref()

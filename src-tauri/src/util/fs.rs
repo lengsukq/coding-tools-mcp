@@ -190,6 +190,17 @@ pub fn lock_file(lock_path: &Path) -> io::Result<FileLock> {
 
 /// Atomically replace `target` using a UUID sibling temp file, fsync, and OS replace.
 pub fn atomic_write_bytes(target: &Path, content: &[u8]) -> io::Result<()> {
+    atomic_write_bytes_inner(target, content, true)
+}
+
+/// Atomically replace `target` via sibling temp file + OS rename without blocking on `fsync`.
+/// Suitable for high-frequency, best-effort runtime telemetry such as execution ledgers where
+/// atomic file replacement (no torn JSON) matters more than power-loss durability.
+pub fn atomic_write_bytes_relaxed(target: &Path, content: &[u8]) -> io::Result<()> {
+    atomic_write_bytes_inner(target, content, false)
+}
+
+fn atomic_write_bytes_inner(target: &Path, content: &[u8], sync: bool) -> io::Result<()> {
     let parent = target.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -211,14 +222,18 @@ pub fn atomic_write_bytes(target: &Path, content: &[u8]) -> io::Result<()> {
                 .write(true)
                 .open(&temp_path)?;
             file.write_all(content)?;
-            file.sync_all()?;
+            if sync {
+                file.sync_all()?;
+            }
         }
         // Close the temp handle before replacing so Windows MoveFileExW never
         // encounters a sharing violation on the source path.
         atomic_replace(&temp_path, target)?;
         #[cfg(unix)]
-        if let Ok(dir) = File::open(parent) {
-            let _ = dir.sync_all();
+        if sync {
+            if let Ok(dir) = File::open(parent) {
+                let _ = dir.sync_all();
+            }
         }
         Ok(())
     })();

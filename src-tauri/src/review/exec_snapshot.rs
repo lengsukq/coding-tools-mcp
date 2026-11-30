@@ -20,7 +20,7 @@ use super::diff::{
     MAX_SNAPSHOT_FILES, MAX_SNAPSHOT_TOTAL_BYTES, MAX_SNAPSHOT_VISITED_ENTRIES,
 };
 use super::git_scan::{
-    git_blobs_at_rev, git_diff_names_between_revs, git_head, git_porcelain_v2_worktree,
+    git_blobs_at_rev, git_diff_names_between_revs, git_porcelain_v2_worktree,
     is_git_repository_root,
 };
 use super::ReviewLink;
@@ -111,11 +111,11 @@ fn capture_git_before_snapshot(root: &Path) -> GitCaptureOutcome {
     if !is_git_repository_root(root) {
         return GitCaptureOutcome::Unavailable;
     }
-    let Some(head) = git_head(root) else {
-        return GitCaptureOutcome::Unavailable;
-    };
     let captured_at = SystemTime::now();
     let Some(mut worktree) = git_porcelain_v2_worktree(root) else {
+        return GitCaptureOutcome::Unavailable;
+    };
+    let Some(head) = worktree.head.take() else {
         return GitCaptureOutcome::Unavailable;
     };
     if !expand_untracked_dirs(root, &worktree.untracked_dirs, &mut worktree.dirty_files) {
@@ -162,10 +162,10 @@ fn capture_git_before_snapshot(root: &Path) -> GitCaptureOutcome {
 }
 
 fn diff_git_after_exec(root: &Path, before: GitBeforeSnapshot) -> Vec<AffectedFileDiff> {
-    let after_head = git_head(root);
     let Some(mut after_worktree) = git_porcelain_v2_worktree(root) else {
         return Vec::new();
     };
+    let after_head = after_worktree.head.take();
     if !expand_untracked_dirs(
         root,
         &after_worktree.untracked_dirs,

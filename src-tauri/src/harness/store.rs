@@ -45,6 +45,12 @@ impl HarnessStore {
         Ok(Self { root })
     }
 
+    /// Construct a store without creating directories upfront; write operations
+    /// lazily ensure parent directories before acquiring locks or writing files.
+    pub fn new_lazy(root: PathBuf) -> Self {
+        Self { root }
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
