@@ -154,7 +154,10 @@ export function useUpstreamMcp() {
 
   const directToolsOverLimit = computed(() => {
     if (!overview.value) return false;
-    return overview.value.directExposedToolCount > overview.value.directToolsWarningThreshold;
+    return (
+      overview.value.directToolsWarningThreshold > 0 &&
+      overview.value.directExposedToolCount > overview.value.directToolsWarningThreshold
+    );
   });
 
   function initSelections(items: ImportedUpstreamCandidate[]) {
@@ -218,10 +221,21 @@ export function useUpstreamMcp() {
     }
   }
 
-  async function updateGlobalSettings(enabled: boolean, alwaysExposeProxyTools: boolean) {
+  async function updateGlobalSettings(
+    enabled: boolean,
+    alwaysExposeProxyTools: boolean,
+    options?: {
+      exposePerServerProxyTools?: boolean;
+      directToolsWarningThreshold?: number;
+    },
+  ) {
     globalBusy.value = true;
     try {
-      overview.value = await setUpstreamMcpGlobalSettings(enabled, alwaysExposeProxyTools);
+      overview.value = await setUpstreamMcpGlobalSettings(
+        enabled,
+        alwaysExposeProxyTools,
+        options,
+      );
       showToast("已更新 MCP 聚合全局设置", { kind: "success" });
     } catch (error) {
       showToast(`更新失败：${String(error)}`, { kind: "error" });
@@ -285,8 +299,8 @@ export function useUpstreamMcp() {
       overview.value = await setUpstreamMcpServerMode(item.config.id, mode);
       showToast(
         mode === "proxy"
-          ? `「${item.config.name}」已切为懒加载代理模式（立即生效，不占 tools/list 配额）`
-          : `「${item.config.name}」已切为直出模式（部分客户端需刷新 MCP 列表生效）`,
+          ? `「${item.config.name}」已切为代理模式（自动暴露专属门面并推送变更通知）`
+          : `「${item.config.name}」已切为直出模式（已推送 tools/list_changed 通知）`,
         { kind: "success" },
       );
     } catch (error) {
@@ -361,11 +375,19 @@ export function useUpstreamMcp() {
     toolsModalServerId.value = item.config.id;
   }
 
-  async function saveDisabledTools(serverId: string, disabledTools: string[]) {
+  async function saveDisabledTools(
+    serverId: string,
+    disabledTools: string[],
+    pinnedDirectTools?: string[],
+  ) {
     toolsSaving.value = true;
     try {
-      overview.value = await updateUpstreamMcpDisabledTools(serverId, disabledTools);
-      showToast("已保存工具启停过滤配置", { kind: "success" });
+      overview.value = await updateUpstreamMcpDisabledTools(
+        serverId,
+        disabledTools,
+        pinnedDirectTools,
+      );
+      showToast("已保存工具过滤与置顶直出配置", { kind: "success" });
       toolsModalServerId.value = null;
     } catch (error) {
       showToast(`保存失败：${String(error)}`, { kind: "error" });

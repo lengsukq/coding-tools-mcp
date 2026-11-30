@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref, watch } from "vue";
 import { AlertTriangle, Download, Plus, RefreshCw } from "@lucide/vue";
 import UpstreamImportModal from "$src/components/settings/UpstreamImportModal.vue";
 import UpstreamServerEditorModal from "$src/components/settings/UpstreamServerEditorModal.vue";
@@ -60,6 +61,34 @@ const {
   runParseJson,
   submitImport,
 } = useUpstreamMcp();
+
+const thresholdInput = ref("25");
+
+watch(
+  () => overview.value?.directToolsWarningThreshold,
+  (val) => {
+    if (typeof val === "number") {
+      thresholdInput.value = String(val);
+    }
+  },
+  { immediate: true },
+);
+
+function saveThresholdInput() {
+  if (!overview.value) return;
+  const parsed = Number.parseInt(thresholdInput.value.trim(), 10);
+  const clamped = Number.isNaN(parsed)
+    ? overview.value.directToolsWarningThreshold
+    : parsed <= 0
+      ? 0
+      : Math.max(5, Math.min(200, parsed));
+  thresholdInput.value = String(clamped);
+  if (clamped === overview.value.directToolsWarningThreshold) return;
+  void updateGlobalSettings(overview.value.enabled, overview.value.alwaysExposeProxyTools, {
+    exposePerServerProxyTools: overview.value.exposePerServerProxyTools,
+    directToolsWarningThreshold: clamped,
+  });
+}
 </script>
 
 <template>
@@ -85,15 +114,21 @@ const {
                 </div>
               </div>
               <div class="rounded-[var(--ui-radius-control)] border border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-3 py-2.5">
-                <div class="text-[11px] text-[var(--ui-text-muted)]">直出工具</div>
+                <div class="text-[11px] text-[var(--ui-text-muted)]">直出 / 置顶工具</div>
                 <div class="mt-0.5 font-mono text-lg font-semibold text-[var(--ui-accent)]">
                   {{ overview.directExposedToolCount }}
                 </div>
               </div>
               <div class="rounded-[var(--ui-radius-control)] border border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-3 py-2.5">
-                <div class="text-[11px] text-[var(--ui-text-muted)]">代理元工具</div>
+                <div class="text-[11px] text-[var(--ui-text-muted)]">代理入口工具</div>
                 <div class="mt-0.5 font-mono text-lg font-semibold text-[var(--ui-text)]">
-                  {{ overview.proxyMetaToolCount }}
+                  {{ overview.proxyFacadeToolCount + overview.proxyMetaToolCount }}
+                  <span
+                    v-if="overview.proxyFacadeToolCount > 0"
+                    class="text-[11px] font-normal text-[var(--ui-text-muted)]"
+                  >
+                    (门面 {{ overview.proxyFacadeToolCount }} + 全局 {{ overview.proxyMetaToolCount }})
+                  </span>
                 </div>
               </div>
               <div class="rounded-[var(--ui-radius-control)] border border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-3 py-2.5">
@@ -114,15 +149,58 @@ const {
               :disabled="globalBusy"
               label="启用 MCP 聚合网关"
               description="开启后，所有连入 Global MCP 的客户端都可调用下方已启用的上游 MCP 工具"
-              @update:model-value="updateGlobalSettings($event, overview.alwaysExposeProxyTools)"
+              @update:model-value="
+                updateGlobalSettings($event, overview.alwaysExposeProxyTools, {
+                  exposePerServerProxyTools: overview.exposePerServerProxyTools,
+                  directToolsWarningThreshold: overview.directToolsWarningThreshold,
+                })
+              "
+            />
+            <ToggleSwitch
+              :model-value="overview.exposePerServerProxyTools"
+              :disabled="globalBusy || !overview.enabled"
+              label="为每个代理上游生成专属门面（<alias>__mcp）"
+              description="让 Antigravity 等按工具名懒加载的宿主直接识别上游服务，90 个工具仅占 1 个工具位"
+              @update:model-value="
+                updateGlobalSettings(overview.enabled, overview.alwaysExposeProxyTools, {
+                  exposePerServerProxyTools: $event,
+                  directToolsWarningThreshold: overview.directToolsWarningThreshold,
+                })
+              "
             />
             <ToggleSwitch
               :model-value="overview.alwaysExposeProxyTools"
               :disabled="globalBusy || !overview.enabled"
-              label="始终暴露代理元工具"
+              label="始终暴露全局代理元工具"
               description="即使全部服务为直出模式，也保留 mcp_upstream_list/tools/call 便于按关键词检索"
-              @update:model-value="updateGlobalSettings(overview.enabled, $event)"
+              @update:model-value="
+                updateGlobalSettings(overview.enabled, $event, {
+                  exposePerServerProxyTools: overview.exposePerServerProxyTools,
+                  directToolsWarningThreshold: overview.directToolsWarningThreshold,
+                })
+              "
             />
+            <div class="flex items-center justify-between gap-3 rounded-[var(--ui-radius-control)] border border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-3 py-2">
+              <div class="min-w-0">
+                <div class="text-xs font-medium text-[var(--ui-text)]">直出告警阈值</div>
+                <div class="text-[11px] text-[var(--ui-text-muted)]">
+                  默认 25（5~200）；填 0 关闭告警（适合仅用原生 Lazy 客户端）
+                </div>
+              </div>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <input
+                  v-model="thresholdInput"
+                  type="number"
+                  min="0"
+                  max="200"
+                  :disabled="globalBusy || !overview.enabled"
+                  aria-label="直出告警阈值"
+                  class="h-7 w-16 rounded-md border border-[var(--ui-line)] bg-[var(--ui-surface-raised)] px-2 text-right font-mono text-xs text-[var(--ui-text)] outline-none focus:border-[var(--ui-accent)]"
+                  @blur="saveThresholdInput"
+                  @keydown.enter.prevent="saveThresholdInput"
+                />
+              </div>
+            </div>
           </div>
 
           <div
@@ -131,13 +209,13 @@ const {
           >
             <AlertTriangle :size="14" class="mt-0.5 shrink-0" />
             <span>
-              当前直出模式累计暴露了 {{ overview.directExposedToolCount }} 个上游工具（总计 {{ overview.totalExposedToolCount }} 个），过多直出工具可能影响网页端 AI 客户端上下文或触达工具数上限。建议把工具较多的上游切换为「代理」模式。
+              当前直出 / 置顶累计暴露了 {{ overview.directExposedToolCount }} 个上游工具（告警阈值 {{ overview.directToolsWarningThreshold }}，总计 {{ overview.totalExposedToolCount }} 个），过多直出工具可能影响网页端 AI 客户端上下文。建议把大工具集切为「代理」模式，仅在「工具过滤」中置顶高频工具。
             </span>
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ui-line)] pt-3.5">
             <p class="text-xs text-[var(--ui-text-muted)]">
-              提示：代理模式增删工具即时生效；直出模式增删工具后，部分外部客户端需刷新 MCP 连接。
+              提示：变更工具、切模式或置顶后会自动推送 <code class="font-mono">tools/list_changed</code>；不支持推送的旧客户端可手动刷新 MCP 列表。
             </p>
             <div class="flex flex-wrap items-center gap-2">
               <BaseButton variant="secondary" size="sm" @click="openImportModal('scan')">

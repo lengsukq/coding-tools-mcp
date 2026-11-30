@@ -69,9 +69,10 @@ Codex、Claude Code、Gemini CLI、OpenCode 等属于可按其 MCP 能力接入�
 
 无需在每个上层 AI 客户端中重复维护一套 `mcpServers`：在桌面端「应用设置 → 连接与多机互联 → MCP 聚合中心」或 Linux CLI（`coding-tools-mcp upstream add / import / test`）挂载其他 Stdio / Streamable HTTP / Legacy SSE MCP 后，所有连入本入口的客户端均可统一使用：
 
-- **直出模式（`direct`）**：上游工具自动带 `{alias}__{tool}` 前缀并归一化为跨模型兼容的 ≤64 字符名称直接进入 `tools/list`，适合少量高频工具；
-- **懒加载代理模式（`proxy`）**：不平铺上游工具，仅暴露 `mcp_upstream_list`、`mcp_upstream_tools`、`mcp_upstream_call` 三个固定元工具，避免撑爆上下文或触达网页端工具数量上限，且配置变更即时生效；
-- 两种模式均支持按单工具细粒度禁用，并统一记录到 Tool Audit（标注 `upstream:<alias>`）与隔离存储敏感凭据；
+- **直出模式（`direct`）**：上游工具自动带 `{alias}__{tool}` 前缀（自动去重如 `lightisle_get_health → lightisle__get_health`）并归一化为跨模型兼容的 ≤64 字符名称直接进入 `tools/list`，适合少量高频工具；
+- **懒加载代理模式（`proxy`）与按工具置顶直出**：默认自动为每个代理上游生成 1 个轻量专属门面工具 `{alias}__mcp`（支持 `action: search | call`，让 Antigravity / Claude Code 等按工具名懒加载的宿主一眼发现服务并少一轮往返），同时保留 `mcp_upstream_list`、`mcp_upstream_tools`、`mcp_upstream_call` 跨服检索（描述与 `initialize.instructions` 动态列出已挂载上游）；并可在代理模式下把少量高频工具**置顶直出**（CLI：`coding-tools-mcp upstream tools <alias> --pin <tool>`），其余工具继续按需代理；
+- **实时变更推送与灵活阈值**：支持 Streamable HTTP `GET /mcp` SSE 及 `mcp-stdio` 桥接自动转发 `notifications/tools/list_changed`，配置切换、同步或置顶后客户端实时感知；直出告警阈值可按需调整或设为 `0` 关闭（CLI：`coding-tools-mcp upstream config --direct-threshold 0`）；
+- 两种模式均支持按单工具细粒度禁用，并统一记录到 Tool Audit（自动解包 `mcp_upstream_call` 与 `{alias}__mcp` 调用并标注 `upstream:<alias>`）与隔离存储敏感凭据；
 - **聚合并替换（一键接管）**：在扫描本机客户端（Claude Desktop / Claude Code / Cursor / Antigravity / Gemini CLI / Codex / OpenCode）导入时，可勾选「聚合并替换原客户端配置」（CLI：`coding-tools-mcp upstream import --scan --yes --replace`）。执行前自动保存原文件快照到 `data/harness-backups/`，仅移除本次接管的旧 MCP 并写入统一的 `coding-tools` 入口（按客户端自动选择本机 HTTP 或 `mcp-stdio` 桥接，也可手动切换），随时支持一键还原原配置（CLI：`coding-tools-mcp upstream backups` / `restore <BACKUP_ID>`）。
 
 ## 7. 能力边界与安全

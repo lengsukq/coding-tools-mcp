@@ -152,7 +152,8 @@ impl UpstreamHub {
                 .iter()
                 .filter(|s| {
                     s.enabled
-                        && s.expose_mode == UpstreamExposeMode::Direct
+                        && (s.expose_mode == UpstreamExposeMode::Direct
+                            || !s.pinned_direct_tools.is_empty())
                         && !catalogs.contains_key(&s.id)
                 })
                 .map(|s| s.id.clone())
@@ -215,8 +216,10 @@ impl UpstreamHub {
             crate::tools::context::merge_executable_paths("", &settings.global_executable_paths);
         let origin_device_id = settings.lan_federation.device_id.clone();
         let slot_for_cb = Arc::clone(&slot);
+        let rev_tx_for_cb = self.tools_revision_tx.clone();
         let on_tools_changed = Arc::new(move || {
             slot_for_cb.tools_dirty.store(true, Ordering::Release);
+            rev_tx_for_cb.send_modify(|rev| *rev = rev.wrapping_add(1));
         });
 
         match UpstreamClient::connect(
@@ -466,6 +469,8 @@ impl UpstreamHub {
         if removed_any {
             self.bump_catalog_revision();
             self.persist_catalog_best_effort();
+        } else {
+            self.notify_tools_changed();
         }
     }
 

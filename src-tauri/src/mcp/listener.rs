@@ -1,17 +1,22 @@
+use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{Arc, RwLock};
+use std::task::{Context, Poll};
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{
-    header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, WWW_AUTHENTICATE},
+    header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, WWW_AUTHENTICATE},
     HeaderMap, StatusCode,
 };
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot, watch};
 use tower_http::cors::CorsLayer;
 
 use crate::auth::{
@@ -183,6 +188,7 @@ struct ListenerState {
     scope_id: String,
     scope_label: String,
     bind_port: u16,
+    shutdown_rx: watch::Receiver<bool>,
 }
 
 impl ListenerState {
@@ -269,17 +275,28 @@ pub fn spawn_gateway_listener(
         settings.allow_local_noauth,
     )?;
     let policy = Arc::new(RwLock::new(live_policy));
+    let (sse_shutdown_tx, sse_shutdown_rx) = watch::channel(false);
     let state = ListenerState {
         gateway,
         policy: Arc::clone(&policy),
         scope_id: "global-mcp".into(),
         scope_label: "Global MCP Gateway".into(),
         bind_port: port,
+        shutdown_rx: sse_shutdown_rx,
     };
     let listener = bind_listener(port, allow_lan_access)?;
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let handle = crate::async_rt::spawn(async move {
-        if let Err(error) = serve(listener, port, allow_lan_access, state, shutdown_rx).await {
+        if let Err(error) = serve(
+            listener,
+            port,
+            allow_lan_access,
+            state,
+            shutdown_rx,
+            sse_shutdown_tx,
+        )
+        .await
+        {
             eprintln!("global mcp listener stopped: {error}");
         }
     });
@@ -298,6 +315,7 @@ async fn serve(
     allow_lan_access: bool,
     state: ListenerState,
     shutdown: oneshot::Receiver<()>,
+    sse_shutdown_tx: watch::Sender<bool>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let profile_id = state.scope_id.clone();
     // CORS is intentionally applied only to the MCP/OAuth protocol router.
@@ -313,8 +331,9 @@ async fn serve(
         ),
     );
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
+        .with_graceful_shutdown(async move {
             let _ = shutdown.await;
+            let _ = sse_shutdown_tx.send(true);
         })
         .await?;
     Ok(())
@@ -323,7 +342,7 @@ async fn serve(
 fn build_router(state: ListenerState) -> Router {
     let lan_gateway = state.gateway.clone();
     let protocol = Router::new()
-        .route("/mcp", get(mcp_discovery).post(mcp_post))
+        .route("/mcp", get(mcp_get).post(mcp_post))
         .route(
             "/.well-known/oauth-authorization-server",
             get(oauth_http::oauth_authorization_server_metadata),
@@ -374,6 +393,114 @@ fn bind_listener(port: u16, allow_lan_access: bool) -> Result<tokio::net::TcpLis
         .map_err(|err| format!("MCP 本地端口 {port} 设置非阻塞失败: {err}"))?;
     tokio::net::TcpListener::from_std(listener)
         .map_err(|err| format!("MCP 本地监听器初始化失败: {err}"))
+}
+
+struct ChannelSseStream {
+    rx: mpsc::Receiver<Event>,
+}
+
+impl futures_core::Stream for ChannelSseStream {
+    type Item = Result<Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match self.rx.poll_recv(cx) {
+            Poll::Ready(Some(event)) => Poll::Ready(Some(Ok(event))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+fn accepts_event_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get(ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|raw| {
+            raw.split(',').any(|part| {
+                part.split(';')
+                    .next()
+                    .is_some_and(|mt| mt.trim().eq_ignore_ascii_case("text/event-stream"))
+            })
+        })
+}
+
+async fn mcp_get(
+    State(state): State<ListenerState>,
+    PeerConnectAddr(remote): PeerConnectAddr,
+    headers: HeaderMap,
+) -> Response {
+    if !accepts_event_stream(&headers) {
+        return mcp_discovery(State(state)).await;
+    }
+
+    let policy = state.policy_snapshot();
+    if let Err(response) = authenticate_mcp_request(&policy, state.bind_port, &headers, remote) {
+        return *response;
+    }
+
+    if let Some(session_id) = headers
+        .get(MCP_SESSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        if !state.gateway.sessions.contains(session_id) {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "ok": false,
+                    "code": "MCP_SESSION_INVALID",
+                    "message": "MCP session 不存在或已过期。"
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let (tx, rx) = mpsc::channel::<Event>(8);
+    let mut rev_rx = state.gateway.upstream.subscribe_tools_revision();
+    rev_rx.borrow_and_update();
+    let mut shutdown_rx = state.shutdown_rx.clone();
+
+    tokio::spawn(async move {
+        if *shutdown_rx.borrow() {
+            return;
+        }
+        loop {
+            tokio::select! {
+                biased;
+                _ = tx.closed() => break,
+                res = shutdown_rx.changed() => {
+                    if res.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                res = rev_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    rev_rx.borrow_and_update();
+                    let payload = json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/tools/list_changed"
+                    })
+                    .to_string();
+                    let event = Event::default().event("message").data(payload);
+                    if tx.send(event).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    Sse::new(ChannelSseStream { rx })
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(25))
+                .text("ping"),
+        )
+        .into_response()
 }
 
 async fn mcp_discovery(State(state): State<ListenerState>) -> Response {

@@ -77,9 +77,10 @@ Coding Tools MCP 是一个 **本地优先、跨设备、与模型及 Agent Harne
 </p>
 
 - **全协议接入**：原生支持 **Stdio**（`npx` / `uvx` / 本地可执行文件，带全局 `PATH` 合并与空闲进程回收）、**Streamable HTTP**（自动维护 Session 与 404 重握手）及 **Legacy SSE**，每个上游独立连接池，单点故障互不阻塞。
-- **直出 + 代理混合编排（按服务切换）**：
-  - **直出模式（`direct`）**：上游工具自动带 `{alias}__{tool}` 前缀并归一化为跨模型安全的 ≤64 字符名称，高频工具一步调用；
-  - **懒加载代理模式（`proxy`）**：仅暴露 `mcp_upstream_list`、`mcp_upstream_tools`、`mcp_upstream_call` 三个固定元工具，避免撑爆上下文或触达网页端工具上限，配置更新即时生效。
+- **直出 + 代理混排与高频置顶**：
+  - **直出模式（`direct`）**：上游工具自动带 `{alias}__{tool}` 前缀（自带同名前缀时自动去重，如 `lightisle__get_health`）并归一化为跨模型安全的 ≤64 字符名称，高频工具一步调用；
+  - **懒加载代理模式（`proxy`）**：默认为每个代理上游暴露 1 个专属门面 `{alias}__mcp(action=search|call)`，并同步提供动态注入上游清单的 `mcp_upstream_list/tools/call` 元工具；支持在代理模式下将少量高频工具**置顶直出**，其余工具按需检索调用，兼顾 Antigravity 等原生 Lazy 宿主的可发现性与网页端上下文配额；
+  - **实时变更通知与可调阈值**：支持 Streamable HTTP `GET /mcp` SSE 与 `mcp-stdio` 桥接自动推送 `notifications/tools/list_changed`，直出告警阈值可按客户端场景自由配置（填 `0` 可关闭）。
 - **安全与可观测**：支持单工具细粒度禁用、敏感环境变量 / Header / Bearer Token 隔离写入 `SecretStore`（永不回显明文）、防自环拦截，以及统一写入工具审计（标注 `upstream:<alias>`）。
 
 ### 聚合并替换：一键接管 7 类本地 Harness 配置

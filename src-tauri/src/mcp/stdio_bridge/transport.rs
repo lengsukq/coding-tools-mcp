@@ -1,6 +1,7 @@
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{json, Value};
@@ -12,6 +13,7 @@ use super::compact::adapt_gemini_response;
 use super::MCP_SESSION_HEADER;
 
 const MAX_IN_FLIGHT_REQUESTS: usize = 32;
+const MAX_SSE_BUFFER_BYTES: usize = 256 * 1024;
 
 pub(super) struct BridgeState {
     pub(super) client: reqwest::Client,
@@ -81,6 +83,7 @@ pub(super) async fn forward_line_channel(
     out_tx: mpsc::UnboundedSender<String>,
 ) -> Result<(), String> {
     let mut in_flight = JoinSet::new();
+    let mut sse_task: Option<tokio::task::JoinHandle<()>> = None;
 
     while let Some(item) = in_rx.recv().await {
         while let Some(res) = in_flight.try_join_next() {
@@ -112,7 +115,15 @@ pub(super) async fn forward_line_channel(
         // Run `initialize` synchronously before subsequent stdin lines so `Mcp-Session-Id`
         // is captured even when a client pipelines `notifications/initialized` right behind it.
         if is_initialize_request(&message) {
-            process_message(Arc::clone(&state), message, out_tx.clone()).await;
+            let supports_list_changed =
+                process_message(Arc::clone(&state), message, out_tx.clone()).await;
+            if supports_list_changed && sse_task.is_none() {
+                let state_ref = Arc::clone(&state);
+                let tx = out_tx.clone();
+                sse_task = Some(tokio::spawn(async move {
+                    run_sse_notification_loop(state_ref, tx).await;
+                }));
+            }
         } else {
             while in_flight.len() >= MAX_IN_FLIGHT_REQUESTS {
                 if let Some(Err(err)) = in_flight.join_next().await {
@@ -122,11 +133,14 @@ pub(super) async fn forward_line_channel(
             let state_ref = Arc::clone(&state);
             let tx = out_tx.clone();
             in_flight.spawn(async move {
-                process_message(state_ref, message, tx).await;
+                let _ = process_message(state_ref, message, tx).await;
             });
         }
     }
 
+    if let Some(handle) = sse_task.take() {
+        handle.abort();
+    }
     while let Some(res) = in_flight.join_next().await {
         if let Err(err) = res {
             eprintln!("mcp-stdio request task panicked: {err}");
@@ -156,15 +170,24 @@ async fn process_message(
     state: Arc<BridgeState>,
     message: Value,
     out_tx: mpsc::UnboundedSender<String>,
-) {
+) -> bool {
     let request_id = extract_request_id(&message);
     let request_method = extract_request_method(&message).map(str::to_string);
     let response = post_with_auth_retry(&state, &message).await;
+    let mut supports_list_changed = false;
     match response {
         Ok(messages) => {
             for payload in messages {
                 if payload.is_null() {
                     continue;
+                }
+                if request_method.as_deref() == Some("initialize")
+                    && payload
+                        .pointer("/result/capabilities/tools/listChanged")
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                {
+                    supports_list_changed = true;
                 }
                 let adapted = adapt_gemini_response(request_method.as_deref(), payload);
                 let _ = out_tx.send(adapted.to_string());
@@ -184,6 +207,146 @@ async fn process_message(
             }
         }
     }
+    supports_list_changed
+}
+
+async fn send_mcp_sse_get(
+    state: &BridgeState,
+    bearer_token: Option<&str>,
+) -> Result<reqwest::Response, String> {
+    let session = state.session_id.read().await.clone();
+    let mut request = state
+        .client
+        .get(&state.endpoint)
+        .header(ACCEPT, "text/event-stream");
+    if let Some(token) = bearer_token {
+        request = request.header(AUTHORIZATION, format!("Bearer {token}"));
+    }
+    if let Some(session_id) = session {
+        request = request.header(MCP_SESSION_HEADER, session_id);
+    }
+    request
+        .send()
+        .await
+        .map_err(|err| format!("SSE GET failed: {err}"))
+}
+
+async fn run_sse_notification_loop(state: Arc<BridgeState>, out_tx: mpsc::UnboundedSender<String>) {
+    let mut backoff_secs = 1u64;
+    loop {
+        if out_tx.is_closed() {
+            return;
+        }
+        let current_token = state.bearer_token.read().await.clone();
+        let mut resp = match send_mcp_sse_get(&state, current_token.as_deref()).await {
+            Ok(r) => r,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                backoff_secs = (backoff_secs * 2).min(10);
+                continue;
+            }
+        };
+
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+            let refreshed = load_bearer_token(state.auth_file.as_deref());
+            if refreshed.is_some() && refreshed != current_token {
+                *state.bearer_token.write().await = refreshed.clone();
+                match send_mcp_sse_get(&state, refreshed.as_deref()).await {
+                    Ok(r) => resp = r,
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                        backoff_secs = (backoff_secs * 2).min(10);
+                        continue;
+                    }
+                }
+            } else {
+                return;
+            }
+        }
+
+        let status = resp.status();
+        if matches!(
+            status,
+            reqwest::StatusCode::METHOD_NOT_ALLOWED
+                | reqwest::StatusCode::NOT_FOUND
+                | reqwest::StatusCode::NOT_IMPLEMENTED
+                | reqwest::StatusCode::FORBIDDEN
+        ) {
+            return;
+        }
+        let content_type = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !status.is_success() || !content_type.starts_with("text/event-stream") {
+            return;
+        }
+
+        // Connected cleanly: reset reconnect backoff and stream SSE frames incrementally.
+        backoff_secs = 1;
+        if !stream_sse_notifications(resp, &out_tx).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+        backoff_secs = (backoff_secs * 2).min(10);
+    }
+}
+
+/// Returns `true` to retry connection after transient stream EOF, or `false` if stdout closed.
+async fn stream_sse_notifications(
+    mut response: reqwest::Response,
+    out_tx: &mpsc::UnboundedSender<String>,
+) -> bool {
+    let mut buffer = String::new();
+    let mut current_data: Vec<String> = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if out_tx.is_closed() {
+            return false;
+        }
+        buffer.push_str(&String::from_utf8_lossy(&chunk));
+        if buffer.len() > MAX_SSE_BUFFER_BYTES {
+            buffer.clear();
+            current_data.clear();
+            continue;
+        }
+        while let Some(newline_pos) = buffer.find('\n') {
+            let line = buffer[..newline_pos].trim_end_matches('\r').to_string();
+            buffer.drain(..=newline_pos);
+            if line.is_empty() {
+                if !current_data.is_empty() {
+                    let payload = current_data.join("\n");
+                    current_data.clear();
+                    if !forward_sse_notification_payload(&payload, out_tx) {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("data:") {
+                current_data.push(rest.trim_start().to_string());
+            }
+        }
+    }
+    !out_tx.is_closed()
+}
+
+fn forward_sse_notification_payload(raw: &str, out_tx: &mpsc::UnboundedSender<String>) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "[DONE]" {
+        return true;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+        return true;
+    };
+    let is_notification = value.is_object()
+        && value.get("method").and_then(Value::as_str).is_some()
+        && value.get("id").is_none_or(Value::is_null);
+    if !is_notification {
+        return true;
+    }
+    out_tx.send(value.to_string()).is_ok()
 }
 
 async fn post_with_auth_retry(state: &BridgeState, message: &Value) -> Result<Vec<Value>, String> {

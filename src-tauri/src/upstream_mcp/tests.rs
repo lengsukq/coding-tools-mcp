@@ -308,6 +308,7 @@ async fn streamable_http_direct_and_session_recovery_end_to_end() {
             use_proxy: false,
         },
         disabled_tools: vec!["secret_admin".into()],
+        pinned_direct_tools: Vec::new(),
         call_timeout_secs: 15,
         idle_timeout_secs: 300,
         source: "test".into(),
@@ -400,6 +401,7 @@ async fn legacy_sse_proxy_mode_and_audit_unwrapping_end_to_end() {
             use_proxy: false,
         },
         disabled_tools: Vec::new(),
+        pinned_direct_tools: Vec::new(),
         call_timeout_secs: 15,
         idle_timeout_secs: 300,
         source: "test".into(),
@@ -422,7 +424,27 @@ async fn legacy_sse_proxy_mode_and_audit_unwrapping_end_to_end() {
     assert!(names.contains(&TOOL_UPSTREAM_LIST));
     assert!(names.contains(&TOOL_UPSTREAM_TOOLS));
     assert!(names.contains(&TOOL_UPSTREAM_CALL));
+    assert!(
+        names.contains(&"legacy__mcp"),
+        "proxy server should expose per-server facade `legacy__mcp` by default"
+    );
     assert!(!names.contains(&"legacy__lookup_doc"));
+
+    // initialize should advertise listChanged=true and list the mounted proxy server.
+    let init_resp = handle_gateway_request(
+        &gateway,
+        None,
+        &json!({ "jsonrpc": "2.0", "id": 10, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } }),
+    );
+    assert_eq!(
+        init_resp.body["result"]["capabilities"]["tools"]["listChanged"],
+        true
+    );
+    let init_instructions = init_resp.body["result"]["instructions"]
+        .as_str()
+        .unwrap_or("");
+    assert!(init_instructions.contains("`legacy`"));
+    assert!(init_instructions.contains("`legacy__mcp`"));
 
     // 1. Discover servers via mcp_upstream_list
     let srv_list = handle_gateway_upstream_tool_call_async(
@@ -437,8 +459,72 @@ async fn legacy_sse_proxy_mode_and_audit_unwrapping_end_to_end() {
     )
     .await;
     assert_eq!(srv_list.body["result"]["structuredContent"]["count"], 1);
+    assert_eq!(
+        srv_list.body["result"]["structuredContent"]["servers"][0]["facade_tool"],
+        "legacy__mcp"
+    );
 
-    // 2. Lazy-sync and search tool schema via mcp_upstream_tools
+    // 2. Lazy-sync and search tool schema via dedicated `legacy__mcp(action="search")`
+    let facade_search = handle_gateway_upstream_tool_call_async(
+        &gateway,
+        None,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "tools/call",
+            "params": {
+                "name": "legacy__mcp",
+                "arguments": { "action": "search", "query": "lookup" }
+            }
+        }),
+    )
+    .await;
+    let facade_found = facade_search.body["result"]["structuredContent"]["tools"]
+        .as_array()
+        .unwrap();
+    assert_eq!(facade_found.len(), 1);
+    assert_eq!(facade_found[0]["tool"], "lookup_doc");
+
+    // 2b. Call via dedicated `legacy__mcp(action="call")` + verify audit unwrapping
+    let facade_call_body = json!({
+        "jsonrpc": "2.0",
+        "id": 31,
+        "method": "tools/call",
+        "params": {
+            "name": "legacy__mcp",
+            "arguments": {
+                "action": "call",
+                "tool": "lookup_doc",
+                "arguments": { "q": "facade-ok" }
+            }
+        }
+    });
+    let facade_call_resp =
+        handle_gateway_upstream_tool_call_async(&gateway, None, &facade_call_body).await;
+    assert_eq!(facade_call_resp.body["result"]["isError"], false);
+    assert_eq!(
+        facade_call_resp.body["result"]["content"][0]["text"],
+        "sse-result:facade-ok"
+    );
+    let mut facade_audit = ToolAuditCall::new(crate::tool_audit::ToolAuditInput {
+        request_id: &json!(31),
+        tool_name: "legacy__mcp",
+        session_id: None,
+        auth_method: "local_loopback",
+        client_id: Some("loopback"),
+        request_bytes: 128,
+        body: &facade_call_body,
+    });
+    facade_audit.set_execution_host(facade_call_resp.execution_host);
+    let facade_record = facade_audit.finish(None, &facade_call_resp.body);
+    assert_eq!(facade_record.tool_name, "legacy__lookup_doc");
+    assert_eq!(
+        facade_record.wrapper_tool_name.as_deref(),
+        Some("legacy__mcp")
+    );
+    assert_eq!(facade_record.action_name.as_deref(), Some("call"));
+
+    // 2c. Lazy-sync and search tool schema via mcp_upstream_tools
     let tool_search = handle_gateway_upstream_tool_call_async(
         &gateway,
         None,
@@ -560,6 +646,7 @@ rl.on('line', (line) => {
             secret_env_keys: vec!["MY_API_TOKEN".into()],
         },
         disabled_tools: Vec::new(),
+        pinned_direct_tools: Vec::new(),
         call_timeout_secs: 15,
         idle_timeout_secs: 300,
         source: "test".into(),
@@ -631,4 +718,114 @@ fn self_loop_guard_blocks_own_port_and_stdio_bridge() {
         use_proxy: false,
     };
     assert!(detect_self_loop(&other_http, &ctx).is_none());
+}
+
+#[test]
+fn proxy_pinned_direct_tools_facade_toggle_and_dynamic_descriptions() {
+    let mut settings = AppSettings::default();
+    settings.upstream_mcp.enabled = true;
+    settings.upstream_mcp.expose_per_server_proxy_tools = true;
+    settings.upstream_mcp.servers.push(UpstreamServerConfig {
+        id: "srv-lightisle".into(),
+        alias: "lightisle".into(),
+        name: "LightIsle".into(),
+        description: "Personal knowledge & notes".into(),
+        enabled: true,
+        expose_mode: UpstreamExposeMode::Proxy,
+        transport: UpstreamTransportConfig::StreamableHttp {
+            url: "http://127.0.0.1:39999/mcp".into(),
+            headers: BTreeMap::new(),
+            secret_header_keys: Vec::new(),
+            has_bearer_token: false,
+            use_proxy: false,
+        },
+        disabled_tools: vec!["lightisle_drop_db".into()],
+        pinned_direct_tools: vec!["lightisle_get_health".into(), "lightisle_drop_db".into()],
+        call_timeout_secs: 30,
+        idle_timeout_secs: 900,
+        source: "test".into(),
+    });
+
+    let hub = UpstreamHub::new_in_memory();
+    hub.seed_catalog_cache(
+        "srv-lightisle",
+        CachedUpstreamCatalog {
+            synced_at_ms: 1_700_000_000_000,
+            protocol_version: "2025-11-25".into(),
+            server_name: "lightisled".into(),
+            server_version: "1.0.0".into(),
+            tools: vec![
+                CachedUpstreamTool {
+                    name: "lightisle_get_health".into(),
+                    title: None,
+                    description: "Check LightIsle daemon health".into(),
+                    input_schema: json!({"type": "object", "properties": {}}),
+                    annotations: None,
+                },
+                CachedUpstreamTool {
+                    name: "lightisle_search_notes".into(),
+                    title: None,
+                    description: "Search notes".into(),
+                    input_schema: json!({"type": "object", "properties": {"q": {"type": "string"}}}),
+                    annotations: None,
+                },
+                CachedUpstreamTool {
+                    name: "lightisle_drop_db".into(),
+                    title: None,
+                    description: "Dangerous destructive reset".into(),
+                    input_schema: json!({"type": "object", "properties": {}}),
+                    annotations: None,
+                },
+            ],
+        },
+    );
+
+    let exposed = hub.exposed_tool_definitions(Some(&settings));
+    let names: Vec<&str> = exposed.iter().filter_map(|t| t["name"].as_str()).collect();
+    // Pinned tool uses deduplicated prefix `lightisle__get_health`; disabled tool is excluded even if pinned;
+    // unpinned tool stays behind `lightisle__mcp` + `mcp_upstream_*`.
+    assert!(names.contains(&"lightisle__get_health"));
+    assert!(names.contains(&"lightisle__mcp"));
+    assert!(names.contains(&TOOL_UPSTREAM_LIST));
+    assert!(!names.contains(&"lightisle__search_notes"));
+    assert!(!names.contains(&"lightisle__drop_db"));
+
+    let facade_tool = exposed
+        .iter()
+        .find(|t| t["name"] == "lightisle__mcp")
+        .unwrap();
+    let facade_desc = facade_tool["description"].as_str().unwrap();
+    assert!(facade_desc.contains("LightIsle"));
+    assert!(facade_desc.contains("2 tools"));
+    assert!(facade_desc.contains("1 pinned direct"));
+
+    let list_tool = exposed
+        .iter()
+        .find(|t| t["name"] == TOOL_UPSTREAM_LIST)
+        .unwrap();
+    assert!(list_tool["description"]
+        .as_str()
+        .unwrap()
+        .contains("lightisle[2]"));
+
+    let overview = hub.overview(Some(&settings));
+    assert_eq!(overview.direct_exposed_tool_count, 1);
+    assert_eq!(overview.proxy_facade_tool_count, 1);
+    assert_eq!(overview.proxy_meta_tool_count, 3);
+    assert_eq!(overview.servers[0].pinned_direct_tool_count, 1);
+    assert_eq!(
+        overview.servers[0].facade_tool_name.as_deref(),
+        Some("lightisle__mcp")
+    );
+
+    // Turning off per-server proxy facades hides `lightisle__mcp` while keeping pinned direct + global meta-tools.
+    settings.upstream_mcp.expose_per_server_proxy_tools = false;
+    let exposed_no_facade = hub.exposed_tool_definitions(Some(&settings));
+    let names_no_facade: Vec<&str> = exposed_no_facade
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names_no_facade.contains(&"lightisle__get_health"));
+    assert!(!names_no_facade.contains(&"lightisle__mcp"));
+    assert!(names_no_facade.contains(&TOOL_UPSTREAM_LIST));
 }

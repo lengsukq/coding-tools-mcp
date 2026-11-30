@@ -77,9 +77,10 @@ Stop maintaining duplicate `mcpServers` blocks across Codex, Claude Code, Cursor
 </p>
 
 - **All three transports**: Native support for **Stdio** (`npx` / `uvx` / local binaries with global `PATH` merge and idle cleanup), **Streamable HTTP** (session tracking and HTTP 404 auto-rehandshake), and **Legacy SSE**, with isolated per-server pools so one slow upstream never blocks built-in or sibling tools.
-- **Hybrid Direct + Lazy Proxy exposure (per server)**:
-  - **Direct mode (`direct`)**: Exposes tools directly with normalized `{alias}__{tool}` names (≤64 chars, cross-model safe) for one-step calls;
-  - **Lazy Proxy mode (`proxy`)**: Exposes only 3 constant meta-tools (`mcp_upstream_list`, `mcp_upstream_tools`, `mcp_upstream_call`) to avoid context bloat and web-client tool limits while reflecting changes immediately.
+- **Hybrid Direct + Lazy Proxy with pinned hot tools**:
+  - **Direct mode (`direct`)**: Exposes tools directly with normalized `{alias}__{tool}` names (automatically deduplicating redundant prefixes like `lightisle__get_health`, ≤64 chars, cross-model safe) for one-step calls;
+  - **Lazy Proxy mode (`proxy`)**: Exposes a lightweight per-server facade `{alias}__mcp(action=search|call)` by default alongside global `mcp_upstream_list/tools/call` (with dynamic mounted-server summaries), and lets you **pin hot tools directly** while keeping remaining tools lazily callable—giving native-lazy hosts like Antigravity immediate discoverability without blowing up web-client context;
+  - **Live `tools/list_changed` notifications & configurable threshold**: Streams real-time `notifications/tools/list_changed` over Streamable HTTP `GET /mcp` SSE and `mcp-stdio`, with a configurable direct-tools warning threshold (`0` to disable).
 - **Security and observability**: Per-tool disable toggles, isolated credential storage in `SecretStore` (env secrets, headers and bearer tokens are never echoed back), self-loop blocking, and unified Tool Audit attribution (`upstream:<alias>`).
 
 ### Aggregate & Replace: one-click takeover for 7 local harnesses

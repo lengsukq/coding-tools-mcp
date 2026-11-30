@@ -135,22 +135,16 @@ fn gateway_initialize_result(state: &GatewayState, protocol_version: &str) -> Va
     let instructions = "Coding Tools MCP is a local-first coding runtime exposed through one Global MCP connection with optional LAN peer federation across multiple computers (macOS / Windows / Linux). The user-facing workflow is Device/Workspace → Goal/Plan → Execution → History. Workspace data is isolated per device and per workspace: call workspace_list (and device_list when checking connected computers) when the target is unknown, then workspace_select for stateful clients that preserve the same MCP transport session. Remote paired workspaces use composite IDs of the form {device_id}:{workspace_id}; always verify the device metadata before mutating when multiple computers share identical project names. Do not infer a filesystem root or use the desktop UI selection as routing authority. If the client does not preserve MCP session state, or an ordinary tool reports WORKSPACE_NOT_SELECTED after selection, use workspace_invoke or pass explicit workspace_id for that operation instead of guessing or repeatedly selecting. For Computer Use tools (computer_session, computer_observe, computer_action) in a multi-device LAN setup, pass device_id from device_list to target a specific computer's screen. Keep Planning as the durable source of intent and progress, Execution Ledger/checkpoints as the source of runtime progress and failures, Verification evidence as the completion gate, and History as the cross-session recovery record. When resuming existing work, continue the active Goal/Plan and its current execution checkpoint before creating duplicate work. workspace_invoke is one-off and never changes another request or Chat session. When a successful mutation returns review_url, surface that exact URL as the preferred inspection link; never reconstruct it or expose review_token separately. When the user asks for all current workspace changes, a PR-style overall diff, or all changes from the current chat/session, call change_review with scope=workspace or scope=session and surface the returned review_url.";
     let mut instructions = format!("{instructions} For a workspace where server_info reports history_recording=true, call history_manage with action=checkpoint at the end of every user-requested development task. Include the user's verbatim current request as raw_user_input, plus actual findings, changed files and tests. The first checkpoint can lazily create the history archive; bootstrap is optional. Do not claim a task was archived unless the tool confirms recorded=true. Never checkpoint when history recording is disabled; the server cannot recover text that was never sent to it.");
     let override_snap = state.settings_snapshot();
-    let (direct_upstreams, proxy_upstreams) =
-        state.upstream.enabled_mode_counts(override_snap.as_ref());
-    if direct_upstreams > 0 || proxy_upstreams > 0 {
-        instructions
-            .push_str(" Aggregated external MCP servers are also mounted behind this endpoint.");
-        if direct_upstreams > 0 {
-            instructions.push_str(" Direct-mode upstream tools are exposed with `{alias}__{tool}` names and do not accept a Coding Tools `workspace_id`.");
-        }
-        if proxy_upstreams > 0 {
-            instructions.push_str(" For lazy proxy-mode upstream servers, call mcp_upstream_list to discover servers, mcp_upstream_tools to inspect exact tool names and inputSchema, and mcp_upstream_call to invoke them.");
-        }
+    if let Some(upstream_summary) = state
+        .upstream
+        .initialize_upstream_summary(override_snap.as_ref())
+    {
+        instructions.push_str(&upstream_summary);
     }
     json!({
         "protocolVersion": protocol_version,
         "capabilities": {
-            "tools": { "listChanged": false },
+            "tools": { "listChanged": true },
             "logging": {}
         },
         "serverInfo": {

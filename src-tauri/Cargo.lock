@@ -414,6 +414,7 @@ dependencies = [
  "cc",
  "dirs",
  "flate2",
+ "futures-core",
  "glob",
  "image",
  "jsonwebtoken",

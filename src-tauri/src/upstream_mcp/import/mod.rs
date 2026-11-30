@@ -230,6 +230,7 @@ pub(super) fn build_candidate(
         expose_mode: UpstreamExposeMode::Direct,
         transport,
         disabled_tools: Vec::new(),
+        pinned_direct_tools: Vec::new(),
         call_timeout_secs: DEFAULT_CALL_TIMEOUT_SECS,
         idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
         source: source_client.to_string(),

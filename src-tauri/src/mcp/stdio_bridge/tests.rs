@@ -384,3 +384,106 @@ fn adapt_gemini_response_converts_tool_call_rpc_error_into_mcp_is_error_result()
     let untouched = adapt_gemini_response(Some("resources/read"), rpc_err);
     assert_eq!(untouched["error"]["code"], json!(-32602));
 }
+
+#[tokio::test]
+async fn bridge_forwards_live_sse_tools_list_changed_notifications_and_exits_on_eof() {
+    use axum::response::sse::{Event, Sse};
+    use axum::routing::get;
+    use std::convert::Infallible;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use std::time::Duration;
+
+    struct OneShotSse(Option<Event>);
+    impl futures_core::Stream for OneShotSse {
+        type Item = Result<Event, Infallible>;
+        fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Ready(self.0.take().map(Ok))
+        }
+    }
+
+    async fn mock_post(Json(body): Json<Value>) -> impl IntoResponse {
+        let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+        if method == "initialize" {
+            let mut resp = Json(json!({
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": { "tools": { "listChanged": true } }
+                }
+            }))
+            .into_response();
+            resp.headers_mut()
+                .insert(MCP_SESSION_HEADER, "sess-sse-1".parse().unwrap());
+            return resp;
+        }
+        Json(Value::Null).into_response()
+    }
+
+    async fn mock_sse(headers: HeaderMap) -> impl IntoResponse {
+        assert_eq!(
+            headers
+                .get(MCP_SESSION_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("sess-sse-1")
+        );
+        let event = Event::default().event("message").data(
+            json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/tools/list_changed"
+            })
+            .to_string(),
+        );
+        Sse::new(OneShotSse(Some(event)))
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new().route("/mcp", get(mock_sse).post(mock_post));
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+    let bridge_state = Arc::new(BridgeState {
+        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        endpoint: format!("http://127.0.0.1:{port}/mcp"),
+        auth_file: None,
+        bearer_token: RwLock::new(None),
+        session_id: RwLock::new(None),
+    });
+
+    let bridge_task = tokio::spawn(forward_line_channel(bridge_state, in_rx, out_tx));
+    in_tx
+        .send(Ok(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
+        ))
+        .unwrap();
+
+    // First message: initialize response.
+    let first = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
+        .await
+        .expect("init timeout")
+        .expect("init line");
+    let first_val: Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(first_val["id"], json!(1));
+
+    // Second message: live SSE notification forwarded to stdout!
+    let second = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
+        .await
+        .expect("sse notification timeout")
+        .expect("sse notification line");
+    let second_val: Value = serde_json::from_str(&second).unwrap();
+    assert_eq!(second_val["method"], "notifications/tools/list_changed");
+
+    // Closing stdin ends the bridge cleanly without hanging on SSE reconnect loop.
+    drop(in_tx);
+    tokio::time::timeout(Duration::from_secs(2), bridge_task)
+        .await
+        .expect("bridge shutdown timeout")
+        .expect("bridge task ok")
+        .expect("bridge ok");
+    server_task.abort();
+}

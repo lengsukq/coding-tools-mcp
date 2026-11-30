@@ -52,7 +52,9 @@ test("Upstream MCP security guards: anti-loop header, audit unwrapping, and head
   assert.match(listener, /UPSTREAM_ORIGIN_HEADER/);
   assert.match(listener, /UPSTREAM_SELF_LOOP_BLOCKED/);
   assert.match(listener, /handle_gateway_upstream_tool_call_async/);
+  assert.match(listener, /notifications\/tools\/list_changed/);
   assert.match(toolAudit, /TOOL_UPSTREAM_CALL/);
+  assert.match(toolAudit, /extract_proxy_facade_alias/);
   assert.match(auditRow, /record\.executionHost\.startsWith\('upstream:'\)/);
   assert.match(auditRow, /上游 MCP →/);
   assert.match(localIpc, /ReloadUpstream/);
@@ -75,6 +77,7 @@ test("buildSavePayloadFromDraft isolates secret env/headers and respects bearer 
   stdioDraft.command = "npx";
   stdioDraft.argsText = "-y\n@modelcontextprotocol/server-github\n";
   stdioDraft.originalSecretEnvKeys = ["OLD_KEY", "KEEP_KEY"];
+  stdioDraft.pinnedDirectTools = ["github_search_code"];
   stdioDraft.envRows = [
     { key: "LOG_LEVEL", value: "info", secret: false },
     { key: "KEEP_KEY", value: "", secret: true, hasStoredSecret: true },
@@ -85,12 +88,14 @@ test("buildSavePayloadFromDraft isolates secret env/headers and respects bearer 
   assert.deepEqual(stdioOut.server.transport.args, ["-y", "@modelcontextprotocol/server-github"]);
   assert.deepEqual(stdioOut.server.transport.env, { LOG_LEVEL: "info" });
   assert.deepEqual(stdioOut.server.transport.secretEnvKeys.sort(), ["KEEP_KEY", "NEW_TOKEN"]);
+  assert.deepEqual(stdioOut.server.pinnedDirectTools, ["github_search_code"]);
   assert.deepEqual(stdioOut.secretPatch.setEnvSecrets, { NEW_TOKEN: "ghp_123" });
   assert.deepEqual(stdioOut.secretPatch.removeEnvSecrets, ["OLD_KEY"]);
 
   const roundTrip = mod.buildUpstreamDraftFromConfig(stdioOut.server);
   assert.equal(roundTrip.transportType, "stdio");
   assert.equal(roundTrip.command, "npx");
+  assert.deepEqual(roundTrip.pinnedDirectTools, ["github_search_code"]);
   assert.deepEqual(mod.splitArgsText(roundTrip.argsText), ["-y", "@modelcontextprotocol/server-github"]);
 
   const httpDraft = mod.createEmptyUpstreamDraft();

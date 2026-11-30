@@ -70,8 +70,17 @@ fn compact_tool_entry(tool: &mut Value) {
     };
     obj.remove("title");
 
+    let tool_name = obj.get("name").and_then(Value::as_str).unwrap_or("");
+    let desc_budget = if crate::upstream_mcp::is_proxy_meta_tool(tool_name)
+        || crate::upstream_mcp::is_proxy_facade_tool_name(tool_name)
+    {
+        220
+    } else {
+        110
+    };
+
     if let Some(desc) = obj.get("description").and_then(Value::as_str) {
-        let compact = truncate_compact_text(desc, 110);
+        let compact = truncate_compact_text(desc, desc_budget);
         if compact.is_empty() {
             obj.remove("description");
         } else {

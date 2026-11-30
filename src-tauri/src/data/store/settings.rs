@@ -116,13 +116,48 @@ impl DataStore {
         &mut self,
         enabled: bool,
         always_expose_proxy_tools: bool,
+        expose_per_server_proxy_tools: Option<bool>,
+        direct_tools_warning_threshold: Option<usize>,
     ) -> AppResult<()> {
         self.update_latest_if_changed(move |data| {
+            let next_per_server = expose_per_server_proxy_tools
+                .unwrap_or(data.upstream_mcp.expose_per_server_proxy_tools);
+            let next_threshold = direct_tools_warning_threshold
+                .map(crate::upstream_mcp::clamp_direct_tools_warning_threshold)
+                .unwrap_or(data.upstream_mcp.direct_tools_warning_threshold);
             let changed = data.upstream_mcp.enabled != enabled
-                || data.upstream_mcp.always_expose_proxy_tools != always_expose_proxy_tools;
+                || data.upstream_mcp.always_expose_proxy_tools != always_expose_proxy_tools
+                || data.upstream_mcp.expose_per_server_proxy_tools != next_per_server
+                || data.upstream_mcp.direct_tools_warning_threshold != next_threshold;
             data.upstream_mcp.enabled = enabled;
             data.upstream_mcp.always_expose_proxy_tools = always_expose_proxy_tools;
+            data.upstream_mcp.expose_per_server_proxy_tools = next_per_server;
+            data.upstream_mcp.direct_tools_warning_threshold = next_threshold;
             Ok((changed, ()))
+        })
+    }
+
+    pub fn set_upstream_global_settings_file(
+        enabled: Option<bool>,
+        always_expose_proxy_tools: Option<bool>,
+        expose_per_server_proxy_tools: Option<bool>,
+        direct_tools_warning_threshold: Option<usize>,
+    ) -> AppResult<crate::upstream_mcp::UpstreamMcpConfig> {
+        Self::update_file(move |data| {
+            if let Some(v) = enabled {
+                data.upstream_mcp.enabled = v;
+            }
+            if let Some(v) = always_expose_proxy_tools {
+                data.upstream_mcp.always_expose_proxy_tools = v;
+            }
+            if let Some(v) = expose_per_server_proxy_tools {
+                data.upstream_mcp.expose_per_server_proxy_tools = v;
+            }
+            if let Some(v) = direct_tools_warning_threshold {
+                data.upstream_mcp.direct_tools_warning_threshold =
+                    crate::upstream_mcp::clamp_direct_tools_warning_threshold(v);
+            }
+            Ok(data.upstream_mcp.clone())
         })
     }
 

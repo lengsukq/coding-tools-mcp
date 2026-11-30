@@ -269,6 +269,7 @@ fn listener_state(profiles: Vec<WorkspaceProfile>) -> ListenerState {
         scope_id: "global-mcp".into(),
         scope_label: "Global MCP Gateway".into(),
         bind_port: 0,
+        shutdown_rx: tokio::sync::watch::channel(false).1,
     }
 }
 
@@ -1057,6 +1058,96 @@ async fn live_policy_hot_reloads_auth_and_public_url_without_restart() {
         .await
         .unwrap();
     assert_eq!(meta["issuer"], "https://mini-mcp.example.test");
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn get_mcp_sse_stream_pushes_tools_list_changed_and_respects_auth_and_shutdown() {
+    use axum::http::header::ACCEPT;
+    use std::net::SocketAddr;
+    use std::time::Duration;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut state = test_listener_state();
+    state.shutdown_rx = shutdown_rx;
+    {
+        let mut policy = state.policy.write().unwrap();
+        policy.auth.auth_type = "bearer".into();
+        policy.bearer_token = Some("sse-secret-token".into());
+        policy.allow_local_noauth = false;
+    }
+    let gateway = Arc::clone(&state.gateway);
+    let app = build_router(state).into_make_service_with_connect_info::<SocketAddr>();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("listen");
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}/mcp");
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Without Accept: text/event-stream, GET /mcp keeps returning JSON discovery.
+    let discovery: serde_json::Value = client
+        .get(&url)
+        .send()
+        .await
+        .expect("GET discovery")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(discovery["version"], env!("CARGO_PKG_VERSION"));
+
+    // 2. SSE stream requires authentication when bearer auth is enabled.
+    let unauth_sse = client
+        .get(&url)
+        .header(ACCEPT, "text/event-stream")
+        .send()
+        .await
+        .expect("unauth SSE");
+    assert_eq!(unauth_sse.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // 3. Authenticated SSE stream receives live `notifications/tools/list_changed` upon notify.
+    let mut authed_sse = client
+        .get(&url)
+        .header(ACCEPT, "text/event-stream")
+        .header(AUTHORIZATION, "Bearer sse-secret-token")
+        .send()
+        .await
+        .expect("authed SSE");
+    assert_eq!(authed_sse.status(), reqwest::StatusCode::OK);
+    assert!(authed_sse
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .starts_with("text/event-stream"));
+
+    // Give the spawned SSE producer task a moment to subscribe before triggering revision bump.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    gateway.upstream.notify_tools_changed();
+
+    let chunk = tokio::time::timeout(Duration::from_secs(2), authed_sse.chunk())
+        .await
+        .expect("SSE chunk timeout")
+        .expect("chunk ok")
+        .expect("non-empty SSE frame");
+    let text = String::from_utf8_lossy(&chunk);
+    assert!(
+        text.contains("notifications/tools/list_changed"),
+        "expected list_changed notification in SSE frame, got: {text}"
+    );
+
+    // 4. Signaling shutdown terminates the open SSE stream promptly.
+    let _ = shutdown_tx.send(true);
+    let eof = tokio::time::timeout(Duration::from_secs(2), authed_sse.chunk())
+        .await
+        .expect("SSE shutdown timeout")
+        .expect("chunk ok");
+    assert!(
+        eof.is_none(),
+        "SSE stream should close immediately on shutdown"
+    );
 
     server.abort();
 }

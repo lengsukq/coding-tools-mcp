@@ -7,12 +7,12 @@ use crate::mcp::stdio_bridge::gemini_stdio_bin_path;
 use crate::platform::local_ipc::LocalDaemonRequest;
 use crate::settings::AppSettings;
 use crate::upstream_mcp::{
-    apply_harness_takeovers, default_backup_dir, ensure_local_stdio_bridge_ready, is_sensitive_key,
-    list_takeover_backups_at, parse_mcp_servers_json, restore_takeover_backup_at,
-    scan_local_mcp_clients, validate_and_normalize_server, ResolvedConnectMode, SelfLoopContext,
-    TakeoverConnectMode, UpstreamExposeMode, UpstreamHub, UpstreamSecretPatch,
-    UpstreamServerConfig, UpstreamTransportConfig, DEFAULT_CALL_TIMEOUT_SECS,
-    DEFAULT_IDLE_TIMEOUT_SECS,
+    apply_harness_takeovers, clamp_direct_tools_warning_threshold, default_backup_dir,
+    ensure_local_stdio_bridge_ready, is_sensitive_key, list_takeover_backups_at,
+    parse_mcp_servers_json, restore_takeover_backup_at, scan_local_mcp_clients,
+    validate_and_normalize_server, ResolvedConnectMode, SelfLoopContext, TakeoverConnectMode,
+    UpstreamExposeMode, UpstreamHub, UpstreamSecretPatch, UpstreamServerConfig,
+    UpstreamTransportConfig, DEFAULT_CALL_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS,
 };
 
 use super::daemon::try_send_daemon;
@@ -30,6 +30,7 @@ pub async fn cmd_upstream(args: &[String]) -> Result<(), String> {
         "enable" => cmd_set_enabled(rest, true).await,
         "disable" => cmd_set_enabled(rest, false).await,
         "mode" => cmd_set_mode(rest).await,
+        "config" => cmd_config(rest).await,
         "test" => cmd_test(rest).await,
         "sync" => cmd_sync(rest).await,
         "tools" => cmd_tools(rest).await,
@@ -62,9 +63,10 @@ USAGE:
   coding-tools-mcp upstream enable <ALIAS_OR_ID>
   coding-tools-mcp upstream disable <ALIAS_OR_ID>
   coding-tools-mcp upstream mode <ALIAS_OR_ID> <direct|proxy>
+  coding-tools-mcp upstream config [--per-server-proxy on|off] [--always-proxy on|off] [--direct-threshold <N>]
   coding-tools-mcp upstream test <ALIAS_OR_ID>
   coding-tools-mcp upstream sync [ALIAS_OR_ID]
-  coding-tools-mcp upstream tools <ALIAS_OR_ID> [--enable <TOOL> | --disable <TOOL>]
+  coding-tools-mcp upstream tools <ALIAS_OR_ID> [--enable <T> | --disable <T> | --pin <T> | --unpin <T>]
   coding-tools-mcp upstream import --scan [--yes] [--replace] [--connect-mode auto|http|stdio]
   coding-tools-mcp upstream import --file <PATH> | --stdin
   coding-tools-mcp upstream backups
@@ -87,7 +89,7 @@ fn cmd_list(args: &[String]) -> Result<(), String> {
     }
 
     println!(
-        "MCP 聚合状态 : {}（内置 {} + 直出 {} + 代理元工具 {} = 共 {} 工具）",
+        "MCP 聚合状态 : {}（内置 {} + 直出/置顶 {} + 单服门面 {} + 全局代理 {} = 共 {} 工具 · 告警阈值 {}）",
         if overview.enabled {
             "已开启"
         } else {
@@ -95,8 +97,14 @@ fn cmd_list(args: &[String]) -> Result<(), String> {
         },
         overview.builtin_tool_count,
         overview.direct_exposed_tool_count,
+        overview.proxy_facade_tool_count,
         overview.proxy_meta_tool_count,
-        overview.total_exposed_tool_count
+        overview.total_exposed_tool_count,
+        if overview.direct_tools_warning_threshold == 0 {
+            "已关闭".to_string()
+        } else {
+            overview.direct_tools_warning_threshold.to_string()
+        }
     );
     if overview.servers.is_empty() {
         println!("尚未配置任何上游 MCP 服务。可使用 `coding-tools-mcp upstream add` 或 `upstream import --scan` 添加。");
@@ -104,21 +112,34 @@ fn cmd_list(args: &[String]) -> Result<(), String> {
     }
     println!();
     println!(
-        "{:<18} {:<15} {:<8} {:<8} {:<10} TARGET",
+        "{:<18} {:<15} {:<14} {:<8} {:<14} TARGET",
         "ALIAS", "TRANSPORT", "MODE", "ENABLED", "TOOLS"
     );
     for item in overview.servers {
         let cfg = &item.config;
+        let mode_col =
+            if cfg.expose_mode == UpstreamExposeMode::Proxy && item.pinned_direct_tool_count > 0 {
+                format!("proxy({}pin)", item.pinned_direct_tool_count)
+            } else {
+                cfg.expose_mode.as_str().to_string()
+            };
         let tools_col = if item.runtime.synced_at_ms.is_some() {
-            format!("{}/{}", item.enabled_tool_count, item.total_tool_count)
+            if let Some(facade) = &item.facade_tool_name {
+                format!(
+                    "{}/{} · {}",
+                    item.enabled_tool_count, item.total_tool_count, facade
+                )
+            } else {
+                format!("{}/{}", item.enabled_tool_count, item.total_tool_count)
+            }
         } else {
             "未同步".to_string()
         };
         println!(
-            "{:<18} {:<15} {:<8} {:<8} {:<10} {}",
+            "{:<18} {:<15} {:<14} {:<8} {:<14} {}",
             cfg.alias,
             cfg.transport.kind_label(),
-            cfg.expose_mode.as_str(),
+            mode_col,
             if cfg.enabled { "yes" } else { "no" },
             tools_col,
             cfg.transport.summary_target()
@@ -328,6 +349,7 @@ async fn cmd_add(args: &[String]) -> Result<(), String> {
         expose_mode: parsed.mode,
         transport,
         disabled_tools: Vec::new(),
+        pinned_direct_tools: Vec::new(),
         call_timeout_secs: DEFAULT_CALL_TIMEOUT_SECS,
         idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
         source: "cli".into(),
@@ -417,12 +439,138 @@ async fn cmd_set_mode(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_on_off(raw: &str, flag: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" | "yes" => Ok(true),
+        "off" | "false" | "0" | "no" => Ok(false),
+        other => Err(format!("`{flag}` 不支持值 `{other}`（可选 on / off）")),
+    }
+}
+
+async fn cmd_config(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        let cfg = AppSettings::load_or_default().upstream_mcp;
+        println!(
+            "全局聚合开关      : {}",
+            if cfg.enabled { "on" } else { "off" }
+        );
+        println!(
+            "单服专属门面      : {} (<alias>__mcp)",
+            if cfg.expose_per_server_proxy_tools {
+                "on"
+            } else {
+                "off"
+            }
+        );
+        println!(
+            "始终暴露全局代理  : {}",
+            if cfg.always_expose_proxy_tools {
+                "on"
+            } else {
+                "off"
+            }
+        );
+        println!(
+            "直出告警阈值      : {}",
+            if cfg.direct_tools_warning_threshold == 0 {
+                "0 (已关闭)".to_string()
+            } else {
+                cfg.direct_tools_warning_threshold.to_string()
+            }
+        );
+        return Ok(());
+    }
+
+    let mut enabled = None;
+    let mut per_server_proxy = None;
+    let mut always_proxy = None;
+    let mut direct_threshold = None;
+    let mut idx = 0usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--enabled" => {
+                let v = args.get(idx + 1).ok_or("`--enabled` 需要 on 或 off")?;
+                enabled = Some(parse_on_off(v, "--enabled")?);
+                idx += 2;
+            }
+            "--per-server-proxy" => {
+                let v = args
+                    .get(idx + 1)
+                    .ok_or("`--per-server-proxy` 需要 on 或 off")?;
+                per_server_proxy = Some(parse_on_off(v, "--per-server-proxy")?);
+                idx += 2;
+            }
+            "--always-proxy" => {
+                let v = args.get(idx + 1).ok_or("`--always-proxy` 需要 on 或 off")?;
+                always_proxy = Some(parse_on_off(v, "--always-proxy")?);
+                idx += 2;
+            }
+            "--direct-threshold" => {
+                let v = args
+                    .get(idx + 1)
+                    .ok_or("`--direct-threshold` 需要整数（0=关闭，或 5~200）")?;
+                let parsed = v
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| format!("无效阈值 `{v}`，请提供整数（0 或 5~200）"))?;
+                direct_threshold = Some(clamp_direct_tools_warning_threshold(parsed));
+                idx += 2;
+            }
+            other => return Err(format!("`upstream config` 不支持参数 `{other}`")),
+        }
+    }
+
+    let updated = DataStore::set_upstream_global_settings_file(
+        enabled,
+        always_proxy,
+        per_server_proxy,
+        direct_threshold,
+    )
+    .map_err(|e| e.to_string())?;
+    notify_daemon_upstream_reload().await;
+    println!(
+        "已更新 MCP 聚合全局配置（单服门面: {} · 始终全局代理: {} · 直出告警阈值: {}）。",
+        if updated.expose_per_server_proxy_tools {
+            "on"
+        } else {
+            "off"
+        },
+        if updated.always_expose_proxy_tools {
+            "on"
+        } else {
+            "off"
+        },
+        updated.direct_tools_warning_threshold
+    );
+    Ok(())
+}
+
+fn maybe_print_large_direct_hint(alias: &str, tool_count: usize, settings: &AppSettings) {
+    let threshold =
+        clamp_direct_tools_warning_threshold(settings.upstream_mcp.direct_tools_warning_threshold);
+    if threshold == 0 || tool_count <= threshold {
+        return;
+    }
+    let is_direct = settings
+        .upstream_mcp
+        .servers
+        .iter()
+        .find(|s| s.alias.eq_ignore_ascii_case(alias))
+        .is_some_and(|s| s.expose_mode == UpstreamExposeMode::Direct);
+    if is_direct {
+        println!(
+            "提示：`{alias}` 共 {tool_count} 个工具（超过直出告警阈值 {threshold}）。可运行 `coding-tools-mcp upstream mode {alias} proxy` 切为代理模式（自动暴露专属门面 `{alias}__mcp`），再用 `upstream tools {alias} --pin <TOOL>` 置顶高频工具。"
+        );
+    }
+}
+
 async fn cmd_test(args: &[String]) -> Result<(), String> {
     let Some(target) = args.first().map(String::as_str) else {
         return Err("请指定要测试的上游别名或 ID".into());
     };
+    let settings = AppSettings::load_or_default();
     let hub = UpstreamHub::new();
-    let res = hub.test_and_sync_server(target, None).await;
+    let res = hub.test_and_sync_server(target, Some(&settings)).await;
     hub.shutdown_all().await;
     if res.ok {
         notify_daemon_upstream_reload().await;
@@ -438,6 +586,7 @@ async fn cmd_test(args: &[String]) -> Result<(), String> {
             res.protocol_version,
             res.tool_count
         );
+        maybe_print_large_direct_hint(&res.alias, res.tool_count, &settings);
         Ok(())
     } else {
         let err = res.error.unwrap_or_else(|| "未知错误".into());
@@ -470,13 +619,15 @@ async fn cmd_sync(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let mut failed = 0usize;
+    let mut large_direct = Vec::new();
     for srv in targets {
-        let res = hub.test_and_sync_server(&srv.id, None).await;
+        let res = hub.test_and_sync_server(&srv.id, Some(&settings)).await;
         if res.ok {
             println!(
                 "  ✓ {:<18} {} 个工具 ({} ms)",
                 res.alias, res.tool_count, res.latency_ms
             );
+            large_direct.push((res.alias, res.tool_count));
         } else {
             failed += 1;
             println!(
@@ -488,6 +639,9 @@ async fn cmd_sync(args: &[String]) -> Result<(), String> {
     }
     hub.shutdown_all().await;
     notify_daemon_upstream_reload().await;
+    for (alias, count) in large_direct {
+        maybe_print_large_direct_hint(&alias, count, &settings);
+    }
     if failed > 0 {
         Err(format!("同步完成，但有 {failed} 个上游失败"))
     } else {
@@ -498,7 +652,7 @@ async fn cmd_sync(args: &[String]) -> Result<(), String> {
 async fn cmd_tools(args: &[String]) -> Result<(), String> {
     let Some(target) = args.first().map(String::as_str) else {
         return Err(
-            "用法: `coding-tools-mcp upstream tools <ALIAS_OR_ID> [--enable <T> | --disable <T>]`"
+            "用法: `coding-tools-mcp upstream tools <ALIAS_OR_ID> [--enable <T> | --disable <T> | --pin <T> | --unpin <T>]`"
                 .into(),
         );
     };
@@ -507,6 +661,8 @@ async fn cmd_tools(args: &[String]) -> Result<(), String> {
 
     let mut enable_list = Vec::new();
     let mut disable_list = Vec::new();
+    let mut pin_list = Vec::new();
+    let mut unpin_list = Vec::new();
     let mut idx = 1usize;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -520,11 +676,25 @@ async fn cmd_tools(args: &[String]) -> Result<(), String> {
                 disable_list.push(t.clone());
                 idx += 2;
             }
+            "--pin" => {
+                let t = args.get(idx + 1).ok_or("`--pin` 需要指定工具名")?;
+                pin_list.push(t.clone());
+                idx += 2;
+            }
+            "--unpin" => {
+                let t = args.get(idx + 1).ok_or("`--unpin` 需要指定工具名")?;
+                unpin_list.push(t.clone());
+                idx += 2;
+            }
             other => return Err(format!("`upstream tools` 不支持参数 `{other}`")),
         }
     }
 
-    if !enable_list.is_empty() || !disable_list.is_empty() {
+    if !enable_list.is_empty()
+        || !disable_list.is_empty()
+        || !pin_list.is_empty()
+        || !unpin_list.is_empty()
+    {
         for t in &enable_list {
             srv.disabled_tools.retain(|d| d != t);
         }
@@ -532,14 +702,25 @@ async fn cmd_tools(args: &[String]) -> Result<(), String> {
             if !srv.disabled_tools.iter().any(|d| d == t) {
                 srv.disabled_tools.push(t.clone());
             }
+            srv.pinned_direct_tools.retain(|p| p != t);
+        }
+        for t in &pin_list {
+            srv.disabled_tools.retain(|d| d != t);
+            if !srv.pinned_direct_tools.iter().any(|p| p == t) {
+                srv.pinned_direct_tools.push(t.clone());
+            }
+        }
+        for t in &unpin_list {
+            srv.pinned_direct_tools.retain(|p| p != t);
         }
         DataStore::save_upstream_server_file(srv.clone(), UpstreamSecretPatch::default())
             .map_err(|e| e.to_string())?;
         notify_daemon_upstream_reload().await;
         println!(
-            "已更新 `{}` 的工具过滤配置（当前禁用 {} 个工具）。",
+            "已更新 `{}` 的工具过滤与置顶配置（禁用 {} 个 · 置顶直出 {} 个）。",
             srv.alias,
-            srv.disabled_tools.len()
+            srv.disabled_tools.len(),
+            srv.pinned_direct_tools.len()
         );
         return Ok(());
     }
@@ -558,16 +739,22 @@ async fn cmd_tools(args: &[String]) -> Result<(), String> {
     }
     println!(
         "{:<8} {:<34} {:<34} DESCRIPTION",
-        "STATE", "ORIGINAL TOOL", "EXPOSED NAME"
+        "EXPOSE", "ORIGINAL TOOL", "EXPOSED NAME"
     );
     for tool in item.tools {
+        let expose_col = if tool.disabled {
+            "off"
+        } else if srv.expose_mode == UpstreamExposeMode::Direct {
+            "direct"
+        } else if tool.pinned_direct {
+            "pinned"
+        } else {
+            "proxy"
+        };
         let desc = crate::util::text::truncate_utf8(tool.description.trim(), 56);
         println!(
             "{:<8} {:<34} {:<34} {}",
-            if tool.disabled { "off" } else { "on" },
-            tool.original_name,
-            tool.exposed_name,
-            desc
+            expose_col, tool.original_name, tool.exposed_name, desc
         );
     }
     Ok(())

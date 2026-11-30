@@ -47,11 +47,18 @@ pub async fn set_upstream_mcp_global_settings(
     state: State<'_, AppState>,
     enabled: bool,
     always_expose_proxy_tools: bool,
+    expose_per_server_proxy_tools: Option<bool>,
+    direct_tools_warning_threshold: Option<usize>,
 ) -> AppResult<UpstreamMcpOverviewDto> {
     let app_for_save = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         app_for_save.state::<AppState>().with_settings(|store| {
-            store.set_upstream_global_settings(enabled, always_expose_proxy_tools)
+            store.set_upstream_global_settings(
+                enabled,
+                always_expose_proxy_tools,
+                expose_per_server_proxy_tools,
+                direct_tools_warning_threshold,
+            )
         })
     })
     .await
@@ -148,6 +155,7 @@ pub async fn set_upstream_mcp_server_enabled(
 #[tauri::command]
 pub async fn set_upstream_mcp_server_mode(
     app: AppHandle,
+    state: State<'_, AppState>,
     server_id: String,
     expose_mode: UpstreamExposeMode,
 ) -> AppResult<UpstreamMcpOverviewDto> {
@@ -169,14 +177,17 @@ pub async fn set_upstream_mcp_server_mode(
     .await
     .map_err(|err| AppError::Message(format!("切换暴露模式失败: {err}")))??;
 
+    state.gateway.upstream.notify_tools_changed();
     load_overview_blocking(&app).await
 }
 
 #[tauri::command]
 pub async fn update_upstream_mcp_disabled_tools(
     app: AppHandle,
+    state: State<'_, AppState>,
     server_id: String,
     disabled_tools: Vec<String>,
+    pinned_direct_tools: Option<Vec<String>>,
 ) -> AppResult<UpstreamMcpOverviewDto> {
     let app_for_save = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -196,6 +207,23 @@ pub async fn update_upstream_mcp_disabled_tools(
                 }
             }
             target.disabled_tools = deduped;
+            if let Some(pins) = pinned_direct_tools {
+                let mut deduped_pins = Vec::new();
+                for tool in pins {
+                    let clean = tool.trim().to_string();
+                    if !clean.is_empty()
+                        && !deduped_pins.contains(&clean)
+                        && !target.disabled_tools.contains(&clean)
+                    {
+                        deduped_pins.push(clean);
+                    }
+                }
+                target.pinned_direct_tools = deduped_pins;
+            } else {
+                target
+                    .pinned_direct_tools
+                    .retain(|t| !target.disabled_tools.contains(t));
+            }
             store.save_upstream_server(target, UpstreamSecretPatch::default())?;
             Ok(())
         })
@@ -203,6 +231,7 @@ pub async fn update_upstream_mcp_disabled_tools(
     .await
     .map_err(|err| AppError::Message(format!("保存工具过滤设置失败: {err}")))??;
 
+    state.gateway.upstream.notify_tools_changed();
     load_overview_blocking(&app).await
 }
 

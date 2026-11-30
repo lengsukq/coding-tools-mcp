@@ -143,6 +143,52 @@ pub fn sanitize_tool_segment(raw: &str) -> String {
     }
 }
 
+/// Strip a redundant leading `{alias}_` or `{alias}-` prefix from an upstream
+/// tool name (case-insensitive) when the remainder starts cleanly with an ASCII
+/// alphanumeric character, avoiding verbose names like `lightisle__lightisle_get_health`.
+pub fn strip_redundant_alias_prefix<'a>(alias: &str, sanitized_tool: &'a str) -> &'a str {
+    let alias_len = alias.len();
+    if alias_len == 0 || sanitized_tool.len() <= alias_len + 1 {
+        return sanitized_tool;
+    }
+    let Some((head, tail)) = sanitized_tool.split_at_checked(alias_len) else {
+        return sanitized_tool;
+    };
+    if !head.eq_ignore_ascii_case(alias) {
+        return sanitized_tool;
+    }
+    let mut tail_chars = tail.chars();
+    let Some(sep) = tail_chars.next() else {
+        return sanitized_tool;
+    };
+    if sep != '_' && sep != '-' {
+        return sanitized_tool;
+    }
+    let rest = tail_chars.as_str().trim_start_matches(['_', '-']);
+    if rest
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphanumeric())
+    {
+        rest
+    } else {
+        sanitized_tool
+    }
+}
+
+/// Build a collision-free per-server proxy facade tool name (`{alias}__mcp`).
+pub fn compute_proxy_facade_tool_name(alias: &str, occupied: &HashSet<String>) -> String {
+    let primary = format!("{alias}__mcp");
+    if primary.len() <= MAX_EXPOSED_TOOL_NAME_LEN && !occupied.contains(&primary) {
+        return primary;
+    }
+    let secondary = format!("{alias}__mcp_proxy");
+    if secondary.len() <= MAX_EXPOSED_TOOL_NAME_LEN && !occupied.contains(&secondary) {
+        return secondary;
+    }
+    compute_exposed_tool_name(alias, "mcp_proxy", occupied)
+}
+
 /// Build a collision-free exposed tool name matching `^[a-zA-Z0-9_-]{1,64}$`.
 ///
 /// The returned name is inserted into `occupied` by the caller (or checked here).
@@ -151,21 +197,22 @@ pub fn compute_exposed_tool_name(
     original_tool: &str,
     occupied: &HashSet<String>,
 ) -> String {
-    let sanitized_tool = sanitize_tool_segment(original_tool);
+    let sanitized_raw = sanitize_tool_segment(original_tool);
+    let sanitized_tool = strip_redundant_alias_prefix(alias, &sanitized_raw);
     let direct = format!("{alias}__{sanitized_tool}");
     if direct.len() <= MAX_EXPOSED_TOOL_NAME_LEN && !occupied.contains(&direct) {
         return direct;
     }
 
     let digest = short_hash(&format!("{alias}\0{original_tool}"));
-    let base_candidate = truncated_with_hash(alias, &sanitized_tool, &digest);
+    let base_candidate = truncated_with_hash(alias, sanitized_tool, &digest);
     if !occupied.contains(&base_candidate) {
         return base_candidate;
     }
 
     for counter in 2..=999 {
         let salted = short_hash(&format!("{alias}\0{original_tool}\0{counter}"));
-        let candidate = truncated_with_hash(alias, &sanitized_tool, &salted);
+        let candidate = truncated_with_hash(alias, sanitized_tool, &salted);
         if !occupied.contains(&candidate) {
             return candidate;
         }
@@ -332,5 +379,38 @@ mod tests {
         assert_eq!(suggest_alias("Workspace", &existing), "workspace_srv");
         existing.insert("github".into());
         assert_eq!(suggest_alias("GitHub", &existing), "github_2");
+    }
+
+    #[test]
+    fn exposed_tool_name_deduplicates_redundant_alias_prefix_safely() {
+        let mut occupied = reserved_builtin_tool_names();
+        let health = compute_exposed_tool_name("lightisle", "lightisle_get_health", &occupied);
+        assert_eq!(health, "lightisle__get_health");
+        occupied.insert(health);
+
+        let plugins = compute_exposed_tool_name("lucent", "lucent-list_plugins", &occupied);
+        assert_eq!(plugins, "lucent__list_plugins");
+        occupied.insert(plugins);
+
+        // Exact match with alias must not collapse to empty suffix.
+        let exact = compute_exposed_tool_name("lightisle", "lightisle", &occupied);
+        assert_eq!(exact, "lightisle__lightisle");
+
+        // Same-server collision between `lightisle_get_health` and `get_health` gets hash disambiguation.
+        let colliding = compute_exposed_tool_name("lightisle", "get_health", &occupied);
+        assert_ne!(colliding, "lightisle__get_health");
+        assert!(colliding.starts_with("lightisle__get_health_"));
+        assert!(colliding.len() <= MAX_EXPOSED_TOOL_NAME_LEN);
+    }
+
+    #[test]
+    fn proxy_facade_tool_name_prefers_alias_double_underscore_mcp() {
+        let mut occupied = reserved_builtin_tool_names();
+        let facade = compute_proxy_facade_tool_name("lightisle", &occupied);
+        assert_eq!(facade, "lightisle__mcp");
+        occupied.insert(facade);
+
+        let fallback = compute_proxy_facade_tool_name("lightisle", &occupied);
+        assert_eq!(fallback, "lightisle__mcp_proxy");
     }
 }

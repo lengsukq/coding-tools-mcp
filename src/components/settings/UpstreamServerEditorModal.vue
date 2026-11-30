@@ -47,6 +47,7 @@ watch(
       envRows: source.envRows.map((r) => ({ ...r })),
       headerRows: source.headerRows.map((r) => ({ ...r })),
       disabledTools: [...source.disabledTools],
+      pinnedDirectTools: [...source.pinnedDirectTools],
       originalSecretEnvKeys: [...source.originalSecretEnvKeys],
       originalSecretHeaderKeys: [...source.originalSecretHeaderKeys],
     });
@@ -60,6 +61,7 @@ function handleSubmit() {
     envRows: form.envRows.map((r) => ({ ...r })),
     headerRows: form.headerRows.map((r) => ({ ...r })),
     disabledTools: [...form.disabledTools],
+    pinnedDirectTools: [...form.pinnedDirectTools],
     originalSecretEnvKeys: [...form.originalSecretEnvKeys],
     originalSecretHeaderKeys: [...form.originalSecretHeaderKeys],
   });

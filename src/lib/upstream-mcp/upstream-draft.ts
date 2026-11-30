@@ -34,6 +34,7 @@ export interface UpstreamServerDraft {
   idleTimeoutSecs: string;
   source: string;
   disabledTools: string[];
+  pinnedDirectTools: string[];
   originalSecretEnvKeys: string[];
   originalSecretHeaderKeys: string[];
 }
@@ -67,6 +68,7 @@ export function createEmptyUpstreamDraft(): UpstreamServerDraft {
     idleTimeoutSecs: "900",
     source: "manual",
     disabledTools: [],
+    pinnedDirectTools: [],
     originalSecretEnvKeys: [],
     originalSecretHeaderKeys: [],
   };
@@ -84,6 +86,7 @@ export function buildUpstreamDraftFromConfig(cfg: UpstreamServerConfig): Upstrea
   base.idleTimeoutSecs = String(cfg.idleTimeoutSecs ?? 900);
   base.source = cfg.source || "manual";
   base.disabledTools = [...cfg.disabledTools];
+  base.pinnedDirectTools = [...(cfg.pinnedDirectTools ?? [])];
 
   if (cfg.transport.type === "stdio") {
     base.transportType = "stdio";
@@ -188,6 +191,7 @@ export function buildSavePayloadFromDraft(draft: UpstreamServerDraft): {
           secretEnvKeys: [...keptSecretKeys],
         },
         disabledTools: draft.disabledTools,
+        pinnedDirectTools: draft.pinnedDirectTools,
         callTimeoutSecs: callTimeout,
         idleTimeoutSecs: idleTimeout,
         source: draft.source || "manual",
@@ -240,6 +244,7 @@ export function buildSavePayloadFromDraft(draft: UpstreamServerDraft): {
         useProxy: draft.useProxy,
       },
       disabledTools: draft.disabledTools,
+      pinnedDirectTools: draft.pinnedDirectTools,
       callTimeoutSecs: callTimeout,
       idleTimeoutSecs: idleTimeout,
       source: draft.source || "manual",

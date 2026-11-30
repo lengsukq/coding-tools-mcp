@@ -37,6 +37,7 @@ export interface UpstreamServerConfig {
   exposeMode: UpstreamExposeMode;
   transport: UpstreamTransportConfig;
   disabledTools: string[];
+  pinnedDirectTools: string[];
   callTimeoutSecs: number;
   idleTimeoutSecs: number;
   source: string;
@@ -57,6 +58,7 @@ export interface UpstreamToolItemDto {
   title: string | null;
   description: string;
   disabled: boolean;
+  pinnedDirect: boolean;
   inputSchema: Record<string, unknown>;
 }
 
@@ -77,15 +79,19 @@ export interface UpstreamServerOverviewDto {
   runtime: UpstreamServerRuntimeDto;
   totalToolCount: number;
   enabledToolCount: number;
+  pinnedDirectToolCount: number;
+  facadeToolName: string | null;
   tools: UpstreamToolItemDto[];
 }
 
 export interface UpstreamMcpOverviewDto {
   enabled: boolean;
   alwaysExposeProxyTools: boolean;
+  exposePerServerProxyTools: boolean;
   builtinToolCount: number;
   directExposedToolCount: number;
   proxyMetaToolCount: number;
+  proxyFacadeToolCount: number;
   totalExposedToolCount: number;
   directToolsWarningThreshold: number;
   servers: UpstreamServerOverviewDto[];
@@ -182,10 +188,16 @@ export function getUpstreamMcpOverview(): Promise<UpstreamMcpOverviewDto> {
 export function setUpstreamMcpGlobalSettings(
   enabled: boolean,
   alwaysExposeProxyTools: boolean,
+  options?: {
+    exposePerServerProxyTools?: boolean;
+    directToolsWarningThreshold?: number;
+  },
 ): Promise<UpstreamMcpOverviewDto> {
   return invoke<UpstreamMcpOverviewDto>("set_upstream_mcp_global_settings", {
     enabled,
     alwaysExposeProxyTools,
+    exposePerServerProxyTools: options?.exposePerServerProxyTools ?? null,
+    directToolsWarningThreshold: options?.directToolsWarningThreshold ?? null,
   });
 }
 
@@ -226,10 +238,12 @@ export function setUpstreamMcpServerMode(
 export function updateUpstreamMcpDisabledTools(
   serverId: string,
   disabledTools: string[],
+  pinnedDirectTools?: string[],
 ): Promise<UpstreamMcpOverviewDto> {
   return invoke<UpstreamMcpOverviewDto>("update_upstream_mcp_disabled_tools", {
     serverId,
     disabledTools,
+    pinnedDirectTools: pinnedDirectTools ?? null,
   });
 }
 

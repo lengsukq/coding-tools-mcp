@@ -40,6 +40,7 @@ uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
 dirs = "6"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "process", "io-util", "fs", "time", "signal"] }
+futures-core = "0.3"
 axum = { version = "0.8", features = ["form"] }
 tower-http = { version = "0.6", features = ["cors"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

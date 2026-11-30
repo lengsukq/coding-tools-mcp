@@ -153,8 +153,48 @@ impl ToolAuditCall {
                 .as_ref()
                 .map(|_| crate::upstream_mcp::TOOL_UPSTREAM_CALL.to_string());
             (label, wrapper)
+        } else if let Some(alias) =
+            crate::upstream_mcp::proxy_tools::extract_proxy_facade_alias(tool_name)
+        {
+            let arguments = body.pointer("/params/arguments");
+            let facade_action = arguments
+                .and_then(|a| a.get("action"))
+                .and_then(Value::as_str)
+                .map(str::trim);
+            let inner_tool = arguments
+                .and_then(|a| a.get("tool"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            if facade_action == Some("call") {
+                if let Some(t) = inner_tool {
+                    (
+                        Some(safe_label(&format!("{alias}__{t}"))),
+                        Some(safe_label(tool_name)),
+                    )
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            }
         } else {
             (None, None)
+        };
+
+        let action_name = if tool_name.starts_with("computer_") {
+            body.pointer("/params/arguments/action")
+                .and_then(Value::as_str)
+                .filter(|name| is_auditable_computer_action(name))
+                .map(str::to_string)
+        } else if crate::upstream_mcp::is_proxy_facade_tool_name(tool_name) {
+            body.pointer("/params/arguments/action")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| matches!(*name, "search" | "call"))
+                .map(str::to_string)
+        } else {
+            None
         };
 
         Self {
@@ -163,15 +203,7 @@ impl ToolAuditCall {
             request_id: bounded_identifier(request_id, 128),
             session_id: session_id.map(|value| bounded_identifier_text(value, 256)),
             tool_name: delegated_tool.unwrap_or_else(|| safe_label(tool_name)),
-            action_name: tool_name
-                .starts_with("computer_")
-                .then(|| {
-                    body.pointer("/params/arguments/action")
-                        .and_then(Value::as_str)
-                        .filter(|name| is_auditable_computer_action(name))
-                        .map(str::to_string)
-                })
-                .flatten(),
+            action_name,
             wrapper_tool_name,
             auth_method: safe_auth_method(auth_method),
             client_id: client_id.map(|value| bounded_visible_text(value, 128)),

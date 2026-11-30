@@ -159,12 +159,13 @@ function secretCount(item: UpstreamServerOverviewDto): number {
           v-else-if="
             item.config.enabled &&
             item.config.exposeMode === 'direct' &&
+            directWarningThreshold > 0 &&
             item.enabledToolCount > directWarningThreshold
           "
           class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ui-radius-control)] border border-[var(--ui-warning)]/30 bg-[var(--ui-warning-soft)] px-3 py-2 text-xs text-[var(--ui-warning)]"
         >
           <span>
-            该服务直出了 {{ item.enabledToolCount }} 个工具（建议单服务直出 ≤ {{ directWarningThreshold }} 个），建议切换为「代理」模式以节省上下文。
+            该服务直出了 {{ item.enabledToolCount }} 个工具（超过直出告警阈值 {{ directWarningThreshold }}），建议切为「代理」模式（自动生成专属门面 <code class="font-mono">{{ item.config.alias }}__mcp</code>），并按需置顶少量高频工具。
           </span>
           <BaseButton
             variant="secondary"
@@ -187,11 +188,14 @@ function secretCount(item: UpstreamServerOverviewDto): number {
                 （前缀 <code class="font-mono">{{ item.config.alias }}__*</code>）
               </span>
               <span v-else class="text-[var(--ui-text-muted)]">
-                （经 <code class="font-mono">mcp_upstream_*</code> 按需调用）
+                （<template v-if="item.pinnedDirectToolCount > 0"><strong class="font-mono text-[var(--ui-accent)]">{{ item.pinnedDirectToolCount }}</strong> 个置顶直出 + 其余</template>经 <code class="font-mono">{{ item.facadeToolName ?? "mcp_upstream_*" }}</code> 按需调用）
               </span>
             </span>
             <span v-else class="text-[var(--ui-text-muted)]">
               尚未同步工具清单，点击右侧“测试同步”拉取
+              <template v-if="item.facadeToolName">
+                · 门面 <code class="font-mono">{{ item.facadeToolName }}</code>
+              </template>
             </span>
           </div>
 

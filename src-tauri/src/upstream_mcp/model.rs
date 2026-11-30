@@ -21,9 +21,26 @@ pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 900;
 pub const MAX_IDLE_TIMEOUT_SECS: u64 = 86_400;
 
 pub const DIRECT_TOOLS_WARNING_THRESHOLD: usize = 25;
+pub const MIN_DIRECT_TOOLS_WARNING_THRESHOLD: usize = 5;
+pub const MAX_DIRECT_TOOLS_WARNING_THRESHOLD: usize = 200;
 
 fn default_true() -> bool {
     true
+}
+
+fn default_direct_tools_warning_threshold() -> usize {
+    DIRECT_TOOLS_WARNING_THRESHOLD
+}
+
+pub fn clamp_direct_tools_warning_threshold(value: usize) -> usize {
+    if value == 0 {
+        0
+    } else {
+        value.clamp(
+            MIN_DIRECT_TOOLS_WARNING_THRESHOLD,
+            MAX_DIRECT_TOOLS_WARNING_THRESHOLD,
+        )
+    }
 }
 
 fn default_expose_mode() -> UpstreamExposeMode {
@@ -151,6 +168,9 @@ pub struct UpstreamServerConfig {
     /// Tool original names explicitly disabled for this upstream server.
     #[serde(default, alias = "disabled_tools")]
     pub disabled_tools: Vec<String>,
+    /// Tool original names pinned to direct `tools/list` exposure while this server runs in `proxy` mode.
+    #[serde(default, alias = "pinned_direct_tools")]
+    pub pinned_direct_tools: Vec<String>,
     /// Per-call timeout in seconds (5..=600, default 60).
     #[serde(default = "default_call_timeout_secs", alias = "call_timeout_secs")]
     pub call_timeout_secs: u64,
@@ -176,6 +196,12 @@ impl UpstreamServerConfig {
             .iter()
             .any(|disabled| disabled == original_tool_name)
     }
+
+    pub fn is_tool_pinned_direct(&self, original_tool_name: &str) -> bool {
+        self.pinned_direct_tools
+            .iter()
+            .any(|pinned| pinned == original_tool_name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +215,18 @@ pub struct UpstreamMcpConfig {
         alias = "always_expose_proxy_tools"
     )]
     pub always_expose_proxy_tools: bool,
+    #[serde(
+        default = "default_true",
+        rename = "exposePerServerProxyTools",
+        alias = "expose_per_server_proxy_tools"
+    )]
+    pub expose_per_server_proxy_tools: bool,
+    #[serde(
+        default = "default_direct_tools_warning_threshold",
+        rename = "directToolsWarningThreshold",
+        alias = "direct_tools_warning_threshold"
+    )]
+    pub direct_tools_warning_threshold: usize,
     #[serde(default)]
     pub servers: Vec<UpstreamServerConfig>,
 }
@@ -198,6 +236,8 @@ impl Default for UpstreamMcpConfig {
         Self {
             enabled: true,
             always_expose_proxy_tools: false,
+            expose_per_server_proxy_tools: true,
+            direct_tools_warning_threshold: DIRECT_TOOLS_WARNING_THRESHOLD,
             servers: Vec::new(),
         }
     }
@@ -497,6 +537,7 @@ pub struct UpstreamToolItemDto {
     pub title: Option<String>,
     pub description: String,
     pub disabled: bool,
+    pub pinned_direct: bool,
     pub input_schema: Value,
 }
 
@@ -522,6 +563,8 @@ pub struct UpstreamServerOverviewDto {
     pub runtime: UpstreamServerRuntimeDto,
     pub total_tool_count: usize,
     pub enabled_tool_count: usize,
+    pub pinned_direct_tool_count: usize,
+    pub facade_tool_name: Option<String>,
     pub tools: Vec<UpstreamToolItemDto>,
 }
 
@@ -530,9 +573,11 @@ pub struct UpstreamServerOverviewDto {
 pub struct UpstreamMcpOverviewDto {
     pub enabled: bool,
     pub always_expose_proxy_tools: bool,
+    pub expose_per_server_proxy_tools: bool,
     pub builtin_tool_count: usize,
     pub direct_exposed_tool_count: usize,
     pub proxy_meta_tool_count: usize,
+    pub proxy_facade_tool_count: usize,
     pub total_exposed_tool_count: usize,
     pub direct_tools_warning_threshold: usize,
     pub servers: Vec<UpstreamServerOverviewDto>,

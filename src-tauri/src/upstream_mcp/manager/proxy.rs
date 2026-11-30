@@ -34,9 +34,15 @@ impl UpstreamHub {
 
         match tool_name {
             TOOL_UPSTREAM_LIST => self.handle_meta_list(&settings, args),
-            TOOL_UPSTREAM_TOOLS => self.handle_meta_tools(&settings, args).await,
-            TOOL_UPSTREAM_CALL => self.handle_meta_call(&settings, args).await,
+            TOOL_UPSTREAM_TOOLS => {
+                self.handle_meta_tools(&settings, args, None, TOOL_UPSTREAM_TOOLS)
+                    .await
+            }
+            TOOL_UPSTREAM_CALL => self.handle_meta_call(&settings, args, None).await,
             _ => {
+                if let Some(facade) = self.resolve_facade_tool(tool_name, Some(&settings)) {
+                    return self.handle_facade_call(&settings, &facade, args).await;
+                }
                 let route = self
                     .resolve_direct_tool(tool_name, Some(&settings))
                     .ok_or_else(|| {
@@ -64,12 +70,49 @@ impl UpstreamHub {
         }
     }
 
+    async fn handle_facade_call(
+        &self,
+        settings: &AppSettings,
+        facade: &super::FacadeToolRoute,
+        args: &Value,
+    ) -> Result<UpstreamCallOutcome, Value> {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        match action {
+            "search" => {
+                self.handle_meta_tools(settings, args, Some(&facade.alias), &facade.facade_name)
+                    .await
+            }
+            "call" => {
+                self.handle_meta_call(settings, args, Some(&facade.alias))
+                    .await
+            }
+            "" => Err(GatewayError::invalid(
+                "INVALID_ARGUMENT",
+                format!(
+                    "缺少必填参数 `action`（可选 `search` 或 `call`）。请先调用 `{}`(action=\"search\") 查看工具与 schema，再用 action=\"call\" 执行。",
+                    facade.facade_name
+                ),
+            )
+            .to_rpc_error()),
+            other => Err(GatewayError::invalid(
+                "INVALID_ARGUMENT",
+                format!("不支持的 action `{other}`（仅支持 `search` 或 `call`）"),
+            )
+            .to_rpc_error()),
+        }
+    }
+
     fn handle_meta_list(
         &self,
         settings: &AppSettings,
         args: &Value,
     ) -> Result<UpstreamCallOutcome, Value> {
         self.ensure_catalog_loaded();
+        let index = self.cached_direct_index(&settings.upstream_mcp);
         let catalogs = self.catalogs.read().unwrap_or_else(|e| e.into_inner());
         let servers: Vec<Value> = settings
             .upstream_mcp
@@ -89,6 +132,23 @@ impl UpstreamHub {
                             .count()
                     })
                     .unwrap_or(0);
+                let pinned_direct_tools =
+                    if srv.expose_mode == super::super::model::UpstreamExposeMode::Proxy {
+                        cached
+                            .map(|c| {
+                                c.tools
+                                    .iter()
+                                    .filter(|t| {
+                                        !srv.is_tool_disabled(&t.name)
+                                            && srv.is_tool_pinned_direct(&t.name)
+                                    })
+                                    .count()
+                            })
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                let facade_tool = index.facade_by_server_id.get(&srv.id).cloned();
                 json!({
                     "id": srv.id,
                     "alias": srv.alias,
@@ -96,6 +156,8 @@ impl UpstreamHub {
                     "description": srv.description,
                     "transport": srv.transport.kind_label(),
                     "expose_mode": srv.expose_mode.as_str(),
+                    "facade_tool": facade_tool,
+                    "pinned_direct_count": pinned_direct_tools,
                     "status": rt.status,
                     "synced": cached.is_some(),
                     "tool_count": enabled_tools,
@@ -108,7 +170,7 @@ impl UpstreamHub {
         let structured = tool_ok(json!({
             "count": servers.len(),
             "servers": servers,
-            "hint": "Use mcp_upstream_tools(server=..., query=...) to inspect tool schemas, then mcp_upstream_call(server=..., tool=..., arguments=...) to invoke."
+            "hint": "Prefer a server's dedicated `<alias>__mcp(action=search|call)` facade when present, or use mcp_upstream_tools(server=..., query=...) and mcp_upstream_call(server=..., tool=..., arguments=...)."
         }));
         Ok(UpstreamCallOutcome {
             result: wrap_mcp_tool_result(TOOL_UPSTREAM_LIST, args, structured),
@@ -120,12 +182,15 @@ impl UpstreamHub {
         &self,
         settings: &AppSettings,
         args: &Value,
+        forced_server: Option<&str>,
+        response_tool_name: &str,
     ) -> Result<UpstreamCallOutcome, Value> {
-        let server_filter = args
-            .get("server")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty());
+        let server_filter = forced_server.or_else(|| {
+            args.get("server")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        });
         let query = args
             .get("query")
             .and_then(Value::as_str)
@@ -236,7 +301,7 @@ impl UpstreamHub {
             "warnings": sync_warnings,
         }));
         Ok(UpstreamCallOutcome {
-            result: wrap_mcp_tool_result(TOOL_UPSTREAM_TOOLS, args, structured),
+            result: wrap_mcp_tool_result(response_tool_name, args, structured),
             execution_host: "local".into(),
         })
     }
@@ -245,12 +310,15 @@ impl UpstreamHub {
         &self,
         settings: &AppSettings,
         args: &Value,
+        forced_server: Option<&str>,
     ) -> Result<UpstreamCallOutcome, Value> {
-        let server_key = args
-            .get("server")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
+        let server_key = forced_server
+            .or_else(|| {
+                args.get("server")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+            })
             .ok_or_else(|| {
                 GatewayError::invalid(
                     "INVALID_ARGUMENT",
