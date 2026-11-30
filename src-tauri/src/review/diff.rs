@@ -1,16 +1,124 @@
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use similar::{ChangeTag, TextDiff};
 
 use crate::util::fs::is_default_excluded_os;
+#[cfg(test)]
+use crate::util::fs::{build_workspace_walker, WorkspaceWalkOptions};
 use crate::util::text::contains_ascii_ignore_case;
 
 use super::store::ChangeFile;
 
 pub(super) const MAX_FILE_BYTES: usize = 512 * 1024;
+pub(super) const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+pub(super) const MAX_SNAPSHOT_VISITED_ENTRIES: usize = 20_000;
+pub(super) const MAX_SNAPSHOT_FILES: usize = 4_000;
+pub(super) const MAX_SNAPSHOT_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+/// Guard window against coarse filesystem mtime granularity (racy-git equivalent).
+pub(super) const RACY_MTIME_WINDOW: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ReviewTextRead {
+    Text(String),
+    Missing,
+    NonTextOrTooLarge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileStatSignature {
+    pub(super) len: u64,
+    pub(super) mtime: Option<SystemTime>,
+}
+
+pub(super) fn file_stat_signature(meta: &fs::Metadata) -> FileStatSignature {
+    FileStatSignature {
+        len: meta.len(),
+        mtime: meta.modified().ok(),
+    }
+}
+
+pub(super) fn is_stat_safely_unchanged(
+    before: FileStatSignature,
+    after: FileStatSignature,
+    captured_at: SystemTime,
+) -> bool {
+    if before.len != after.len {
+        return false;
+    }
+    let (Some(before_mtime), Some(after_mtime)) = (before.mtime, after.mtime) else {
+        return false;
+    };
+    if before_mtime != after_mtime {
+        return false;
+    }
+    // Only trust identical (len, mtime) when mtime is strictly older than the capture
+    // timestamp minus the racy window, preventing missed same-second edits.
+    before_mtime
+        .checked_add(RACY_MTIME_WINDOW)
+        .is_some_and(|safe_until| safe_until < captured_at)
+}
+
+/// Read a reviewable UTF-8 text file up to `MAX_FILE_BYTES`, sniffing the first
+/// `BINARY_SNIFF_BYTES` to reject binary artifacts before reading the remainder.
+pub(super) fn read_review_text_file(path: &Path) -> ReviewTextRead {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return ReviewTextRead::Missing,
+        Err(_) => return ReviewTextRead::NonTextOrTooLarge,
+    };
+    let Ok(meta) = file.metadata() else {
+        return ReviewTextRead::NonTextOrTooLarge;
+    };
+    if !meta.is_file() || meta.len() as usize > MAX_FILE_BYTES {
+        return ReviewTextRead::NonTextOrTooLarge;
+    }
+
+    let expected_len = meta.len() as usize;
+    let first_chunk_cap = expected_len.min(BINARY_SNIFF_BYTES);
+    let mut buf = Vec::with_capacity(first_chunk_cap);
+    if file
+        .by_ref()
+        .take(BINARY_SNIFF_BYTES as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return ReviewTextRead::NonTextOrTooLarge;
+    }
+    if buf.contains(&0) {
+        return ReviewTextRead::NonTextOrTooLarge;
+    }
+
+    if buf.len() == BINARY_SNIFF_BYTES {
+        let remaining_limit = (MAX_FILE_BYTES - buf.len() + 1) as u64;
+        if file.take(remaining_limit).read_to_end(&mut buf).is_err() {
+            return ReviewTextRead::NonTextOrTooLarge;
+        }
+        if buf.len() > MAX_FILE_BYTES || buf[BINARY_SNIFF_BYTES..].contains(&0) {
+            return ReviewTextRead::NonTextOrTooLarge;
+        }
+    }
+
+    match String::from_utf8(buf) {
+        Ok(text) => ReviewTextRead::Text(text),
+        Err(_) => ReviewTextRead::NonTextOrTooLarge,
+    }
+}
+
+pub(super) fn review_bytes_to_text(bytes: &[u8]) -> ReviewTextRead {
+    if bytes.len() > MAX_FILE_BYTES || bytes.contains(&0) {
+        return ReviewTextRead::NonTextOrTooLarge;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => ReviewTextRead::Text(text.to_string()),
+        Err(_) => ReviewTextRead::NonTextOrTooLarge,
+    }
+}
 
 fn is_review_extra_excluded_os(name: &OsStr) -> bool {
     matches!(
@@ -51,7 +159,7 @@ fn is_sensitive_os_component(name: &OsStr) -> bool {
     }
 }
 
-fn review_snapshot_entry_allowed(entry: &walkdir::DirEntry) -> bool {
+pub(super) fn review_snapshot_entry_allowed(entry: &ignore::DirEntry) -> bool {
     if entry.depth() == 0 {
         return true;
     }
@@ -59,30 +167,50 @@ fn review_snapshot_entry_allowed(entry: &walkdir::DirEntry) -> bool {
     !is_review_excluded_os(name) && !is_sensitive_os_component(name)
 }
 
+#[cfg(test)]
 pub fn snapshot_text_files(root: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    // Do not descend into trees that can never contribute a review file.
-    // Zero-allocation OsStr pruning keeps directory walks cheap on large repos.
-    for entry in walkdir::WalkDir::new(root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(review_snapshot_entry_allowed)
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file())
-    {
+    let mut visited_entries = 0usize;
+    let mut total_bytes = 0usize;
+    // Honor in-workspace `.gitignore` and prune excluded/sensitive subtrees before descending.
+    let mut builder = build_workspace_walker(
+        root,
+        root,
+        WorkspaceWalkOptions {
+            include_hidden: true,
+            include_ignored: false,
+            max_depth: None,
+        },
+    );
+    builder.filter_entry(review_snapshot_entry_allowed);
+
+    for entry in builder.build().filter_map(Result::ok) {
+        if entry.depth() == 0 {
+            continue;
+        }
+        visited_entries += 1;
+        if visited_entries > MAX_SNAPSHOT_VISITED_ENTRIES || out.len() >= MAX_SNAPSHOT_FILES {
+            break;
+        }
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
         let Ok(rel) = entry.path().strip_prefix(root) else {
             continue;
         };
         let Ok(meta) = entry.metadata() else { continue };
-        if meta.len() as usize > MAX_FILE_BYTES {
+        let file_len = meta.len() as usize;
+        if file_len > MAX_FILE_BYTES
+            || total_bytes.saturating_add(file_len) > MAX_SNAPSHOT_TOTAL_BYTES
+        {
             continue;
         }
-        let path = rel.to_string_lossy().replace('\\', "/");
-        if let Ok(bytes) = fs::read(entry.path()) {
-            if !bytes.contains(&0) {
-                if let Ok(text) = String::from_utf8(bytes) {
-                    out.insert(path, text);
-                }
+        if let ReviewTextRead::Text(text) = read_review_text_file(entry.path()) {
+            total_bytes = total_bytes.saturating_add(text.len());
+            let path = rel.to_string_lossy().replace('\\', "/");
+            out.insert(path, text);
+            if total_bytes >= MAX_SNAPSHOT_TOTAL_BYTES {
+                break;
             }
         }
     }
@@ -91,14 +219,24 @@ pub fn snapshot_text_files(root: &Path) -> BTreeMap<String, String> {
 
 #[cfg(test)]
 pub(super) fn snapshot_walk_count(root: &Path, prune_excluded: bool) -> usize {
-    let walker = walkdir::WalkDir::new(root).follow_links(false).into_iter();
     if prune_excluded {
-        walker
-            .filter_entry(review_snapshot_entry_allowed)
+        let mut builder = build_workspace_walker(
+            root,
+            root,
+            WorkspaceWalkOptions {
+                include_hidden: true,
+                include_ignored: false,
+                max_depth: None,
+            },
+        );
+        builder.filter_entry(review_snapshot_entry_allowed);
+        builder.build().filter_map(Result::ok).count()
+    } else {
+        walkdir::WalkDir::new(root)
+            .follow_links(false)
+            .into_iter()
             .filter_map(Result::ok)
             .count()
-    } else {
-        walker.filter_map(Result::ok).count()
     }
 }
 

@@ -1,18 +1,25 @@
 //! Frozen workspace, session, and operation change-review snapshots.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
 mod diff;
+mod exec_snapshot;
 mod git_scan;
 mod store;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 pub use diff::snapshot_text_files;
+pub use exec_snapshot::{
+    capture_exec_before_snapshot, finalize_exec_snapshot_review, ExecBeforeSnapshot,
+};
 pub use git_scan::direct_git_repositories;
 pub(crate) use store::review_summary;
 pub use store::{
@@ -40,6 +47,7 @@ pub fn create_snapshot_review(
     create_snapshot_review_with_session(root, change_id, operation_id, None, summary, before, after)
 }
 
+#[cfg(test)]
 pub fn create_snapshot_review_with_session(
     root: &Path,
     change_id: &str,

@@ -1,4 +1,7 @@
+use std::ffi::OsStr;
 use std::path::Path;
+
+use crate::util::fs::is_default_excluded_os;
 
 use super::*;
 
@@ -64,18 +67,8 @@ fn is_excluded_git_path(path: &str, ignored_prefixes: &[String]) -> bool {
     let normalized = path.replace('\\', "/");
     let trimmed = normalized.trim_end_matches('/');
     if trimmed.split('/').any(|part| {
-        matches!(
-            part,
-            ".git"
-                | ".coding-tools"
-                | ".local-build"
-                | ".scratch"
-                | "node_modules"
-                | "target"
-                | "build"
-                | "dist"
-                | ".venv"
-        )
+        is_default_excluded_os(OsStr::new(part))
+            || matches!(part, ".coding-tools" | ".local-build" | ".scratch")
     }) {
         return true;
     }
@@ -245,6 +238,8 @@ mod tests {
             "2 R. N... 100644 100644 100644 aaa bbb R100 src/new name.rs\0src/old name.rs\0",
             "? docs/new.md\0",
             "? node_modules/pkg/index.js\0",
+            "? .build/debug/app.swiftmodule\0",
+            "? DerivedData/Build/Intermediates.noindex/foo.o\0",
             "? subrepo/file.rs\0",
             "u UU N... 100644 100644 100644 100644 a b c conflict.rs\0",
         );

@@ -881,4 +881,45 @@ mod tests {
         assert_eq!(matching.len(), 1);
         assert_eq!(matching[0].descriptor.provider, "codex");
     }
+
+    #[test]
+    fn auto_skill_discovery_skips_dot_build_and_gitignored_directories() {
+        let root = tempfile::tempdir().expect("root");
+        fs::write(root.path().join(".gitignore"), "ignored_packages/\n").expect("gitignore");
+
+        let valid_skill = root.path().join("tools/my-skill");
+        fs::create_dir_all(&valid_skill).expect("valid dir");
+        fs::write(
+            valid_skill.join("SKILL.md"),
+            "---\nname: valid-local-skill\ndescription: Legitimate workspace skill\n---\nBody.",
+        )
+        .expect("valid skill");
+
+        let swift_build_skill = root.path().join(".build/checkouts/dep/skills/ignored");
+        fs::create_dir_all(&swift_build_skill).expect("swift build dir");
+        fs::write(
+            swift_build_skill.join("SKILL.md"),
+            "---\nname: swift-build-skill\ndescription: Must not scan .build\n---\nBody.",
+        )
+        .expect("swift build skill");
+
+        let gitignored_skill = root.path().join("ignored_packages/sub/skills/ignored");
+        fs::create_dir_all(&gitignored_skill).expect("gitignored dir");
+        fs::write(
+            gitignored_skill.join("SKILL.md"),
+            "---\nname: gitignored-skill\ndescription: Must not scan gitignored dir\n---\nBody.",
+        )
+        .expect("gitignored skill");
+
+        let skills = discover_skills(root.path(), &[AUTO_SOURCE.into()], "");
+        assert!(skills
+            .iter()
+            .any(|skill| skill.descriptor.name == "valid-local-skill"));
+        assert!(!skills
+            .iter()
+            .any(|skill| skill.descriptor.name == "swift-build-skill"));
+        assert!(!skills
+            .iter()
+            .any(|skill| skill.descriptor.name == "gitignored-skill"));
+    }
 }

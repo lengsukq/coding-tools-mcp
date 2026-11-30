@@ -735,4 +735,80 @@ mod tests {
             Some(task.id.as_str())
         );
     }
+
+    #[test]
+    fn swift_dot_build_and_gitignored_files_do_not_invalidate_harness_baseline() {
+        let workspace = tempdir().expect("workspace");
+        let harness_root = tempdir().expect("harness");
+        fs::write(workspace.path().join(".gitignore"), "generated_cache/\n").expect("gitignore");
+        fs::write(workspace.path().join("main.swift"), "print(\"v1\")\n").expect("source");
+        let harness = Harness::new(
+            workspace.path().to_path_buf(),
+            harness_root.path().to_path_buf(),
+        )
+        .expect("harness");
+        let task = harness
+            .start_task("验证 .build 与 .gitignore 不触发基线失效")
+            .expect("start task");
+
+        let build_dir = workspace.path().join(".build/arm64-apple-macosx/debug");
+        fs::create_dir_all(&build_dir).expect("build dir");
+        fs::write(build_dir.join("Lucent.swiftmodule"), vec![0u8; 4096]).expect("artifact");
+        let ignored_dir = workspace.path().join("generated_cache");
+        fs::create_dir_all(&ignored_dir).expect("ignored dir");
+        fs::write(ignored_dir.join("index.json"), "{\"ok\":true}\n").expect("ignored file");
+
+        harness
+            .check_baseline(&task.id)
+            .expect(".build 与 .gitignore 忽略目录中的变化不应使基线失效");
+
+        fs::write(workspace.path().join("main.swift"), "print(\"v2\")\n").expect("edit source");
+        let err = harness
+            .check_baseline(&task.id)
+            .expect_err("真实源码变化必须继续触发外部变更检测");
+        assert_eq!(err.code(), "FILE_CHANGED_EXTERNALLY");
+    }
+
+    #[test]
+    fn baseline_hash_cache_reuses_unchanged_old_files_and_rechecks_recent_writes() {
+        use std::time::{Duration, SystemTime};
+
+        let workspace = tempdir().expect("workspace");
+        let harness_root = tempdir().expect("harness");
+        let file_path = workspace.path().join("stable.rs");
+        fs::write(&file_path, "fn stable() {}\n").expect("write");
+
+        let harness = Harness::new(
+            workspace.path().to_path_buf(),
+            harness_root.path().to_path_buf(),
+        )
+        .expect("harness");
+
+        // Recent file (inside 2s racy window) must always be hashed from disk.
+        super::super::baseline::reset_baseline_capture_calls();
+        let first = super::super::baseline::capture_baseline(&harness.workspace_root);
+        assert_eq!(super::super::baseline::baseline_disk_hashes(), 1);
+        assert_eq!(super::super::baseline::baseline_cache_hits(), 0);
+
+        // Backdate mtime beyond racy window, warm cache, then verify second scan hits cache with 0 disk hashes.
+        let old_time = SystemTime::now() - Duration::from_secs(30);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&file_path)
+            .expect("open for set_modified")
+            .set_modified(old_time)
+            .expect("set_modified");
+
+        super::super::baseline::reset_baseline_capture_calls();
+        let warmed = super::super::baseline::capture_baseline(&harness.workspace_root);
+        assert_eq!(warmed.worktree_fingerprint, first.worktree_fingerprint);
+        assert_eq!(super::super::baseline::baseline_disk_hashes(), 1);
+        assert_eq!(super::super::baseline::baseline_cache_hits(), 0);
+
+        super::super::baseline::reset_baseline_capture_calls();
+        let cached = super::super::baseline::capture_baseline(&harness.workspace_root);
+        assert_eq!(cached.worktree_fingerprint, first.worktree_fingerprint);
+        assert_eq!(super::super::baseline::baseline_disk_hashes(), 0);
+        assert_eq!(super::super::baseline::baseline_cache_hits(), 1);
+    }
 }

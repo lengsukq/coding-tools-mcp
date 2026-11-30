@@ -6,10 +6,9 @@ use std::time::SystemTime;
 
 use regex::Regex;
 use serde_json::{json, Value};
-use walkdir::{DirEntry, WalkDir};
 
 use crate::tools::workspace::{relative_display, tool_ok, Workspace, WorkspaceError};
-use crate::util::fs::is_ignored_os_component;
+use crate::util::fs::{build_workspace_walker, is_ignored_os_component, WorkspaceWalkOptions};
 use crate::util::text::truncate_utf8;
 
 const DEFAULT_READ_MAX_BYTES: usize = 32_768;
@@ -278,11 +277,17 @@ pub fn list_files(ws: &Workspace, args: &Value) -> Result<Value, WorkspaceError>
     let mut visit_budget_reached = false;
     let mut visited_entries = 0usize;
     if !ws.is_ignored_path(&resolved.path, include_hidden, include_ignored) {
-        let walker = WalkDir::new(&resolved.path)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|entry| should_descend(entry, include_hidden, include_ignored));
-        for entry in walker.filter_map(Result::ok) {
+        let mut builder = build_workspace_walker(
+            ws.root(),
+            &resolved.path,
+            WorkspaceWalkOptions {
+                include_hidden,
+                include_ignored,
+                max_depth: None,
+            },
+        );
+        builder.filter_entry(move |entry| should_descend(entry, include_hidden, include_ignored));
+        for entry in builder.build().filter_map(Result::ok) {
             let p = entry.path();
             if p == resolved.path {
                 continue;
@@ -293,7 +298,10 @@ pub fn list_files(ws: &Workspace, args: &Value) -> Result<Value, WorkspaceError>
                 visit_budget_reached = true;
                 break;
             }
-            if !entry.file_type().is_file() && !entry.file_type().is_symlink() {
+            let Some(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_file() && !file_type.is_symlink() {
                 continue;
             }
             let rel = relative_display(ws.root(), p);
@@ -306,7 +314,7 @@ pub fn list_files(ws: &Workspace, args: &Value) -> Result<Value, WorkspaceError>
             let meta = p.symlink_metadata().ok();
             files.push(json!({
                 "path": rel,
-                "type": if entry.file_type().is_symlink() { "symlink" } else { "file" },
+                "type": if file_type.is_symlink() { "symlink" } else { "file" },
                 "size_bytes": meta.as_ref().map(|m| m.len()).unwrap_or(0),
                 "modified": meta.and_then(|m| format_mtime(m.modified().ok()))
             }));
@@ -399,11 +407,17 @@ pub fn search_text(ws: &Workspace, args: &Value) -> Result<Value, WorkspaceError
         visited_entries = 1;
         let _ = consider_search_file(ws, &resolved.path, &options, &mut state);
     } else if !ws.is_ignored_path(&resolved.path, false, include_ignored) {
-        let walker = WalkDir::new(&resolved.path)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|entry| should_descend(entry, false, include_ignored));
-        for entry in walker.filter_map(Result::ok) {
+        let mut builder = build_workspace_walker(
+            ws.root(),
+            &resolved.path,
+            WorkspaceWalkOptions {
+                include_hidden: false,
+                include_ignored,
+                max_depth: None,
+            },
+        );
+        builder.filter_entry(move |entry| should_descend(entry, false, include_ignored));
+        for entry in builder.build().filter_map(Result::ok) {
             if entry.path() == resolved.path {
                 continue;
             }
@@ -413,7 +427,7 @@ pub fn search_text(ws: &Workspace, args: &Value) -> Result<Value, WorkspaceError
                 visit_budget_reached = true;
                 break;
             }
-            if !entry.file_type().is_file() {
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                 continue;
             }
             if !consider_search_file(ws, entry.path(), &options, &mut state) {
@@ -683,7 +697,7 @@ fn flush_pending(
     }
 }
 
-fn should_descend(entry: &DirEntry, include_hidden: bool, include_ignored: bool) -> bool {
+fn should_descend(entry: &ignore::DirEntry, include_hidden: bool, include_ignored: bool) -> bool {
     if entry.depth() == 0 {
         return true;
     }
@@ -1120,5 +1134,55 @@ mod tests {
         )
         .expect("included");
         assert_eq!(included_search["total_matches"], 1);
+    }
+
+    #[test]
+    fn list_files_and_search_text_respect_gitignore_and_dot_build_exclusion() {
+        let dir = tempdir().expect("dir");
+        fs::create_dir_all(dir.path().join("src")).expect("src");
+        fs::create_dir_all(dir.path().join(".build/debug")).expect("dot build");
+        fs::create_dir_all(dir.path().join("generated_out")).expect("generated");
+        fs::write(dir.path().join(".gitignore"), "generated_out/\n*.gen.rs\n").expect("gitignore");
+        fs::write(dir.path().join("src/real.rs"), "unique_needle\n").expect("real");
+        fs::write(dir.path().join("src/skip.gen.rs"), "unique_needle\n").expect("gen");
+        fs::write(dir.path().join(".build/debug/out.txt"), "unique_needle\n").expect("build");
+        fs::write(dir.path().join("generated_out/hit.txt"), "unique_needle\n").expect("ignored");
+        let ws = Workspace::new(dir.path().to_path_buf()).expect("ws");
+
+        let listed_default = list_files(&ws, &json!({"include_hidden": true})).expect("list");
+        let default_paths: Vec<_> = listed_default["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .filter_map(|item| item["path"].as_str())
+            .collect();
+        assert!(default_paths.contains(&"src/real.rs"));
+        assert!(!default_paths.iter().any(|p| p.starts_with(".build/")));
+        assert!(!default_paths
+            .iter()
+            .any(|p| p.starts_with("generated_out/")));
+        assert!(!default_paths.contains(&"src/skip.gen.rs"));
+
+        // Subdirectory list_files must still honor root `.gitignore`.
+        let sub_listed = list_files(&ws, &json!({"path": "src"})).expect("sub list");
+        let sub_paths: Vec<_> = sub_listed["files"]
+            .as_array()
+            .expect("sub files")
+            .iter()
+            .filter_map(|item| item["path"].as_str())
+            .collect();
+        assert_eq!(sub_paths, vec!["src/real.rs"]);
+
+        let searched_default =
+            search_text(&ws, &json!({"query": "unique_needle"})).expect("search default");
+        assert_eq!(searched_default["total_matches"], 1);
+        assert_eq!(searched_default["matches"][0]["path"], "src/real.rs");
+
+        let searched_included = search_text(
+            &ws,
+            &json!({"query": "unique_needle", "include_ignored": true}),
+        )
+        .expect("search included");
+        assert_eq!(searched_included["total_matches"], 3);
     }
 }

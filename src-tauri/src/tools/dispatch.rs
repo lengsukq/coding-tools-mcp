@@ -45,8 +45,9 @@ pub fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Value {
         Err(output) => return output,
     };
     let operation_id = begin_operation_tracking(ctx, name, args, task_id.as_deref());
-    let command_snapshot =
-        (name == "exec_command").then(|| crate::review::snapshot_text_files(ctx.workspace.root()));
+    let command_snapshot = (name == "exec_command")
+        .then(|| crate::review::capture_exec_before_snapshot(ctx.workspace.root()))
+        .flatten();
 
     let result = routing::execute_tool(ctx, name, &effective_args, operation_id.as_deref());
     let mut output = match result {
@@ -82,7 +83,7 @@ pub fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Value {
 
 fn attach_exec_snapshot_review(
     ctx: &ToolContext,
-    before_snapshot: Option<std::collections::BTreeMap<String, String>>,
+    before_snapshot: Option<crate::review::ExecBeforeSnapshot>,
     operation_id: Option<&str>,
     effective_args: &Value,
     output: &mut Value,
@@ -94,21 +95,19 @@ fn attach_exec_snapshot_review(
     if !command_succeeded {
         return;
     }
-    let after = crate::review::snapshot_text_files(ctx.workspace.root());
     let change_id = uuid::Uuid::new_v4().simple().to_string();
     let session_id = effective_args
         .get("_review_session_id")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    if let Ok(Some(link)) = crate::review::create_snapshot_review_with_session(
+    if let Ok(Some(link)) = crate::review::finalize_exec_snapshot_review(
         ctx.workspace.root(),
+        before,
         &change_id,
         operation_id,
         session_id,
         "exec_command workspace changes",
-        &before,
-        &after,
     ) {
         object.insert("change_id".into(), Value::String(change_id));
         if let Some(url) = crate::tools::patch::build_review_url(&link.change_id, &link.token) {

@@ -14,6 +14,13 @@ pub const DEFAULT_EXCLUDED_NAMES: &[&str] = &[
     "target",
     "dist",
     "build",
+    ".build",
+    ".swiftpm",
+    "DerivedData",
+    "Pods",
+    "Carthage",
+    ".gradle",
+    ".dart_tool",
     ".venv",
     "venv",
     ".tox",
@@ -23,16 +30,92 @@ pub const DEFAULT_EXCLUDED_NAMES: &[&str] = &[
     "__pycache__",
     ".cache",
     ".next",
+    ".nuxt",
+    ".output",
+    ".svelte-kit",
     ".turbo",
+    ".parcel-cache",
+    ".angular",
+    ".expo",
+    ".vite",
+    "zig-out",
+    ".zig-cache",
+    "vendor",
+    "out",
     "coverage",
+    "xcuserdata",
+    ".gitnexus",
+    ".mcp-probe-kit",
 ];
 
-/// Zero-allocation check against `DEFAULT_EXCLUDED_NAMES` for directory pruning.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkspaceWalkOptions {
+    pub include_hidden: bool,
+    pub include_ignored: bool,
+    pub max_depth: Option<usize>,
+}
+
+/// Zero-allocation check against `DEFAULT_EXCLUDED_NAMES` and common generated directory
+/// patterns (e.g. `cmake-build-*`, `*.xcarchive`) for directory pruning.
 pub fn is_default_excluded_os(name: &OsStr) -> bool {
     let Some(text) = name.to_str() else {
         return false;
     };
     DEFAULT_EXCLUDED_NAMES.contains(&text)
+        || text.starts_with("cmake-build-")
+        || text.ends_with(".xcarchive")
+}
+
+/// Build a workspace-scoped `ignore::WalkBuilder` that respects in-workspace `.gitignore`
+/// and `.git/info/exclude` rules without leaking parent rules outside `workspace_root`.
+///
+/// Note: `ignore::WalkBuilder::filter_entry` accepts a single predicate, so callers should
+/// attach their pruning callback (combining `is_default_excluded_os` with any module-specific
+/// exclusions) on the returned builder.
+pub fn build_workspace_walker(
+    workspace_root: &Path,
+    scan_root: &Path,
+    options: WorkspaceWalkOptions,
+) -> ignore::WalkBuilder {
+    let mut builder = ignore::WalkBuilder::new(scan_root);
+    builder
+        .standard_filters(false)
+        .follow_links(false)
+        .hidden(!options.include_hidden)
+        .max_depth(options.max_depth);
+
+    if !options.include_ignored {
+        builder
+            .git_ignore(true)
+            .git_exclude(true)
+            .require_git(false)
+            .parents(false);
+
+        if let Ok(rel) = scan_root.strip_prefix(workspace_root) {
+            if !rel.as_os_str().is_empty() {
+                let exclude_file = workspace_root.join(".git").join("info").join("exclude");
+                if exclude_file.is_file() {
+                    builder.add_ignore(exclude_file);
+                }
+                let mut cursor = workspace_root.to_path_buf();
+                let root_gitignore = cursor.join(".gitignore");
+                if root_gitignore.is_file() {
+                    builder.add_ignore(root_gitignore);
+                }
+                if let Some(parent_rel) = rel.parent() {
+                    for component in parent_rel.components() {
+                        cursor.push(component);
+                        let gitignore = cursor.join(".gitignore");
+                        if gitignore.is_file() {
+                            builder.add_ignore(gitignore);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    builder
 }
 
 /// Zero-allocation check for a single path component during `WalkDir::filter_entry`.
@@ -233,5 +316,85 @@ mod tests {
         assert!(is_ignored_os_component(OsStr::new(".git"), true, false));
         assert!(!is_ignored_os_component(OsStr::new(".git"), true, true));
         assert!(!is_ignored_os_component(OsStr::new("src"), false, false));
+    }
+
+    #[test]
+    fn default_exclusions_cover_swift_mobile_and_pattern_build_dirs() {
+        for excluded in [
+            ".build",
+            ".swiftpm",
+            "DerivedData",
+            "Pods",
+            "Carthage",
+            ".gradle",
+            ".dart_tool",
+            ".nuxt",
+            ".output",
+            ".svelte-kit",
+            ".gitnexus",
+            ".mcp-probe-kit",
+            "xcuserdata",
+            "cmake-build-release",
+            "Lucent.xcarchive",
+        ] {
+            assert!(
+                is_default_excluded_os(OsStr::new(excluded)),
+                "{excluded} should be excluded by default"
+            );
+        }
+        assert!(!is_default_excluded_os(OsStr::new("Sources")));
+        assert!(!is_default_excluded_os(OsStr::new("build.rs")));
+    }
+
+    #[test]
+    fn workspace_walker_honors_in_workspace_gitignore_without_leaking_parent_rules() {
+        let outer = tempfile::tempdir().expect("outer");
+        // Outer .gitignore must NOT leak into the workspace.
+        fs::write(outer.path().join(".gitignore"), "kept.rs\n").expect("outer gitignore");
+
+        let ws = outer.path().join("repo");
+        fs::create_dir_all(ws.join("src")).expect("src");
+        fs::create_dir_all(ws.join("custom_artifacts/deep")).expect("custom artifacts");
+        fs::write(
+            ws.join(".gitignore"),
+            "custom_artifacts/\n*.generated.swift\n",
+        )
+        .expect("ws gitignore");
+        fs::write(ws.join("src/kept.rs"), "fn main() {}\n").expect("kept");
+        fs::write(ws.join("src/foo.generated.swift"), "// gen\n").expect("gen");
+        fs::write(ws.join("custom_artifacts/deep/huge.txt"), "ignored\n").expect("artifact");
+
+        let collect = |scan_root: &Path| -> Vec<String> {
+            let mut paths: Vec<String> = build_workspace_walker(
+                &ws,
+                scan_root,
+                WorkspaceWalkOptions {
+                    include_hidden: true,
+                    include_ignored: false,
+                    max_depth: None,
+                },
+            )
+            .build()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_some_and(|ft| ft.is_file()))
+            .filter_map(|e| {
+                e.path()
+                    .strip_prefix(&ws)
+                    .ok()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+            })
+            .collect();
+            paths.sort();
+            paths
+        };
+
+        let root_files = collect(&ws);
+        assert!(root_files.contains(&"src/kept.rs".to_string()));
+        assert!(!root_files.iter().any(|p| p.contains("custom_artifacts")));
+        assert!(!root_files.iter().any(|p| p.ends_with(".generated.swift")));
+
+        // Subdirectory scan must still honor workspace root `.gitignore`.
+        let sub_files = collect(&ws.join("src"));
+        assert_eq!(sub_files, vec!["src/kept.rs".to_string()]);
     }
 }

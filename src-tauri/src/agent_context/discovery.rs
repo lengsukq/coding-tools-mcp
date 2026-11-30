@@ -4,10 +4,12 @@ use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
-use crate::util::fs::is_default_excluded_os;
+use crate::util::fs::{build_workspace_walker, is_default_excluded_os, WorkspaceWalkOptions};
 
 use super::presentation::{cursor_rule_content_is_always_apply, cursor_rule_is_always_apply};
 use super::{AUTO_SOURCE, DISCOVERABLE_SOURCES};
+
+const MAX_AUTO_SKILL_SCAN_ENTRIES: usize = 5_000;
 
 pub(super) struct InstructionCandidate {
     pub(super) provider: String,
@@ -377,14 +379,30 @@ pub(super) fn collect_auto_workspace_skills(
     candidates: &mut Vec<(String, PathBuf, &'static str)>,
     workspace_root: &Path,
 ) {
-    let walker = WalkDir::new(workspace_root)
-        .min_depth(1)
-        .max_depth(8)
-        .into_iter()
-        .filter_entry(auto_scan_entry_allowed);
-    for entry in walker.filter_map(Result::ok) {
+    let mut builder = build_workspace_walker(
+        workspace_root,
+        workspace_root,
+        WorkspaceWalkOptions {
+            include_hidden: true,
+            include_ignored: false,
+            max_depth: Some(8),
+        },
+    );
+    builder.filter_entry(auto_scan_entry_allowed);
+
+    let mut visited_entries = 0usize;
+    for entry in builder.build().filter_map(Result::ok) {
+        if entry.depth() == 0 {
+            continue;
+        }
+        visited_entries += 1;
+        if visited_entries > MAX_AUTO_SKILL_SCAN_ENTRIES {
+            break;
+        }
         let path = entry.path();
-        if path.is_file() && path.file_name().and_then(|value| value.to_str()) == Some("SKILL.md") {
+        if entry.file_type().is_some_and(|ft| ft.is_file())
+            && path.file_name().and_then(|value| value.to_str()) == Some("SKILL.md")
+        {
             candidates.push((
                 infer_skill_provider(workspace_root, path),
                 path.to_path_buf(),
@@ -394,21 +412,15 @@ pub(super) fn collect_auto_workspace_skills(
     }
 }
 
-pub(super) fn auto_scan_entry_allowed(entry: &walkdir::DirEntry) -> bool {
-    if !entry.file_type().is_dir() {
+pub(super) fn auto_scan_entry_allowed(entry: &ignore::DirEntry) -> bool {
+    if entry.depth() == 0 || !entry.file_type().is_some_and(|ft| ft.is_dir()) {
         return true;
     }
     let file_name = entry.file_name();
     if is_default_excluded_os(file_name) {
         return false;
     }
-    let Some(name) = file_name.to_str() else {
-        return true;
-    };
-    !matches!(
-        name,
-        ".coding-tools" | ".next" | ".svelte-kit" | "coverage" | "vendor"
-    )
+    file_name.to_str() != Some(".coding-tools")
 }
 
 pub(super) fn infer_skill_provider(workspace_root: &Path, path: &Path) -> String {

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::platform::{background_command, platform};
 use crate::tools::git::{run_git_bytes, terminate_child};
 
-use super::diff::{review_path_excluded, MAX_FILE_BYTES};
+use super::diff::{review_path_excluded, sensitive_path, MAX_FILE_BYTES};
 
 const REVIEW_GIT_TIMEOUT: Duration = Duration::from_secs(10);
 const REVIEW_GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -152,6 +152,12 @@ pub(super) fn is_git_repository_root(path: &Path) -> bool {
 /// Read multiple blob contents at `HEAD` in a single `git cat-file --batch`
 /// invocation to avoid spawning one `git show` subprocess per changed file.
 pub(super) fn git_blobs_at_head(root: &Path, paths: &[&str]) -> HashMap<String, Vec<u8>> {
+    git_blobs_at_rev(root, "HEAD", paths)
+}
+
+/// Read multiple blob contents at an arbitrary Git revision (`HEAD` or commit OID)
+/// in a single `git cat-file --batch` invocation.
+pub(super) fn git_blobs_at_rev(root: &Path, rev: &str, paths: &[&str]) -> HashMap<String, Vec<u8>> {
     let mut blobs = HashMap::new();
     let mut seen = HashSet::new();
     let mut batch_paths = Vec::with_capacity(paths.len());
@@ -162,7 +168,7 @@ pub(super) fn git_blobs_at_head(root: &Path, paths: &[&str]) -> HashMap<String, 
         }
         // Paths containing raw line breaks cannot use the line-delimited batch protocol.
         if path.contains('\n') || path.contains('\r') {
-            blobs.insert(path.to_string(), git_blob_at_head(root, path));
+            blobs.insert(path.to_string(), git_blob_at_rev(root, rev, path));
         } else {
             batch_paths.push(path);
         }
@@ -215,7 +221,7 @@ pub(super) fn git_blobs_at_head(root: &Path, paths: &[&str]) -> HashMap<String, 
     thread::scope(|scope| {
         let writer = scope.spawn(move || {
             for path in batch_paths_ref {
-                if writeln!(stdin, "HEAD:{path}").is_err() {
+                if writeln!(stdin, "{rev}:{path}").is_err() {
                     break;
                 }
             }
@@ -295,8 +301,8 @@ fn read_cat_file_body<R: Read>(reader: &mut R, size: u64) -> io::Result<Vec<u8>>
     Ok(content)
 }
 
-fn git_blob_at_head(root: &Path, path: &str) -> Vec<u8> {
-    let spec = format!("HEAD:{path}");
+fn git_blob_at_rev(root: &Path, rev: &str, path: &str) -> Vec<u8> {
+    let spec = format!("{rev}:{path}");
     run_git_bytes(
         root,
         &["show", spec.as_str()],
@@ -307,6 +313,109 @@ fn git_blob_at_head(root: &Path, path: &str) -> Vec<u8> {
     .filter(|output| output.success)
     .map(|output| output.stdout)
     .unwrap_or_default()
+}
+
+pub(super) struct GitWorktreePaths {
+    pub(super) dirty_files: BTreeSet<String>,
+    pub(super) untracked_dirs: Vec<String>,
+}
+
+/// Inspect dirty tracked paths and top-level untracked entries using `--untracked-files=normal`
+/// so un-gitignored build directories (e.g. `.build/`) collapse to a single directory token and
+/// are pruned before any filesystem traversal occurs.
+pub(super) fn git_porcelain_v2_worktree(root: &Path) -> Option<GitWorktreePaths> {
+    let output = run_git_bytes(
+        root,
+        &["status", "--porcelain=v2", "-z", "--untracked-files=normal"],
+        REVIEW_GIT_TIMEOUT,
+        REVIEW_GIT_MAX_STDOUT_BYTES,
+    )
+    .ok()?;
+    if !output.success {
+        return None;
+    }
+
+    let mut dirty_files = BTreeSet::new();
+    let mut untracked_dirs = Vec::new();
+    let tokens: Vec<&[u8]> = output
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter(|token| !token.is_empty())
+        .collect();
+
+    let mut i = 0;
+    while i < tokens.len() {
+        let entry = String::from_utf8_lossy(tokens[i]);
+        i += 1;
+
+        if let Some(raw_path) = entry.strip_prefix("? ") {
+            let normalized = raw_path.replace('\\', "/");
+            if let Some(dir) = normalized.strip_suffix('/') {
+                if !dir.is_empty() && !review_path_excluded(dir) && !sensitive_path(dir) {
+                    untracked_dirs.push(dir.to_string());
+                }
+            } else if !review_path_excluded(&normalized) && !sensitive_path(&normalized) {
+                dirty_files.insert(normalized);
+            }
+        } else if entry.starts_with("1 ") {
+            if let Some(path) = entry.splitn(9, ' ').nth(8) {
+                let normalized = path.replace('\\', "/");
+                if !review_path_excluded(&normalized) && !sensitive_path(&normalized) {
+                    dirty_files.insert(normalized);
+                }
+            }
+        } else if entry.starts_with("2 ") {
+            let new_path = entry.splitn(10, ' ').nth(9).map(|p| p.replace('\\', "/"));
+            let orig_path = tokens
+                .get(i)
+                .map(|raw| String::from_utf8_lossy(raw).replace('\\', "/"));
+            if i < tokens.len() {
+                i += 1;
+            }
+            for path in [new_path, orig_path].into_iter().flatten() {
+                if !review_path_excluded(&path) && !sensitive_path(&path) {
+                    dirty_files.insert(path);
+                }
+            }
+        } else if entry.starts_with("u ") {
+            if let Some(path) = entry.splitn(11, ' ').nth(10) {
+                let normalized = path.replace('\\', "/");
+                if !review_path_excluded(&normalized) && !sensitive_path(&normalized) {
+                    dirty_files.insert(normalized);
+                }
+            }
+        }
+    }
+
+    Some(GitWorktreePaths {
+        dirty_files,
+        untracked_dirs,
+    })
+}
+
+pub(super) fn git_diff_names_between_revs(
+    root: &Path,
+    before_rev: &str,
+    after_rev: &str,
+) -> Vec<String> {
+    let Ok(output) = run_git_bytes(
+        root,
+        &["diff", "--name-only", "-z", before_rev, after_rev],
+        REVIEW_GIT_TIMEOUT,
+        REVIEW_GIT_MAX_STDOUT_BYTES,
+    ) else {
+        return Vec::new();
+    };
+    if !output.success {
+        return Vec::new();
+    }
+    output
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter(|part| !part.is_empty())
+        .map(|part| String::from_utf8_lossy(part).replace('\\', "/"))
+        .filter(|path| !review_path_excluded(path) && !sensitive_path(path))
+        .collect()
 }
 
 pub(super) fn git_head(root: &Path) -> Option<String> {

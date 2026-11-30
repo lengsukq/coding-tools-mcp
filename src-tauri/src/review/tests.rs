@@ -5,9 +5,10 @@ use std::path::Path;
 use super::diff::{sensitive_path, snapshot_walk_count, unified_patch};
 use super::store::review_path;
 use super::{
-    attach_session, create_patch_review, create_patch_review_with_metadata, create_session_review,
-    create_snapshot_review, create_snapshot_review_with_session, create_workspace_review,
-    direct_git_repositories, issue_token, load_review, snapshot_text_files,
+    attach_session, capture_exec_before_snapshot, create_patch_review,
+    create_patch_review_with_metadata, create_session_review, create_snapshot_review,
+    create_snapshot_review_with_session, create_workspace_review, direct_git_repositories,
+    finalize_exec_snapshot_review, issue_token, load_review, snapshot_text_files,
 };
 
 #[test]
@@ -377,4 +378,192 @@ fn cleanup_expired_only_deletes_iterated_file_not_forged_meta_id() {
         victim.exists(),
         "forged meta.id must never delete files outside reviews dir"
     );
+}
+
+#[test]
+fn snapshot_prunes_swift_dot_build_gitignored_trees_and_binary_files() {
+    let temp = tempfile::tempdir().expect("temp workspace");
+    let root = temp.path();
+    fs::create_dir_all(root.join("Sources")).unwrap();
+    fs::create_dir_all(root.join(".build/arm64-apple-macosx/debug")).unwrap();
+    fs::create_dir_all(root.join("custom_ignored/nested")).unwrap();
+    fs::write(root.join(".gitignore"), "custom_ignored/\n").unwrap();
+    fs::write(root.join("Sources/App.swift"), "print(\"ok\")\n").unwrap();
+    fs::write(
+        root.join("Sources/logo.bin"),
+        [0x89, b'P', b'N', b'G', 0, 1, 2],
+    )
+    .unwrap();
+    for i in 0..128 {
+        fs::write(
+            root.join(format!(
+                ".build/arm64-apple-macosx/debug/unit_{i}.swiftdeps"
+            )),
+            "generated",
+        )
+        .unwrap();
+    }
+    fs::write(root.join("custom_ignored/nested/dump.txt"), "ignored").unwrap();
+
+    let unpruned = snapshot_walk_count(root, false);
+    let pruned = snapshot_walk_count(root, true);
+    assert!(unpruned > pruned + 128);
+
+    let snap = snapshot_text_files(root);
+    assert!(snap.contains_key("Sources/App.swift"));
+    assert!(!snap.contains_key("Sources/logo.bin"));
+    assert!(!snap.keys().any(|path| path.starts_with(".build/")));
+    assert!(!snap.keys().any(|path| path.starts_with("custom_ignored/")));
+}
+
+#[test]
+fn exec_snapshot_git_fast_path_prunes_unignored_dot_build_and_tracks_exact_mutations() {
+    let dir = tempfile::tempdir().expect("temp git repo");
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    git(&["init"]);
+    git(&["config", "user.email", "review@example.test"]);
+    git(&["config", "user.name", "Review Test"]);
+    fs::create_dir_all(root.join("Sources")).unwrap();
+    fs::write(root.join("Sources/App.swift"), "let v = 1\n").unwrap();
+    fs::write(root.join("Sources/Old.swift"), "let old = true\n").unwrap();
+    fs::write(root.join("Sources/PreDirty.swift"), "let committed = 0\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "initial"]);
+
+    // Plant an UN-gitignored `.build` directory to verify `--untracked-files=normal`
+    // collapses and prunes it without descending into build artifacts.
+    fs::create_dir_all(root.join(".build/checkouts/dep")).unwrap();
+    fs::write(root.join(".build/checkouts/dep/huge.swift"), "ignored\n").unwrap();
+
+    // 1. Read-only command on a clean repo produces no review and uses the Git fast path.
+    let before_noop = capture_exec_before_snapshot(root).expect("before noop");
+    assert!(before_noop.is_git_fast_path());
+    fs::write(
+        root.join(".build/checkouts/dep/new.swift"),
+        "still ignored\n",
+    )
+    .unwrap();
+    let noop_review = finalize_exec_snapshot_review(
+        root,
+        before_noop,
+        "exec-noop",
+        None,
+        None,
+        "read-only command",
+    )
+    .unwrap();
+    assert!(noop_review.is_none());
+
+    // 2. Pre-existing dirty file + command mutating tracked, deleted, added, and pre-dirty files.
+    fs::write(root.join("Sources/PreDirty.swift"), "let dirty = 1\n").unwrap();
+    let before_mutate = capture_exec_before_snapshot(root).expect("before mutate");
+    assert!(before_mutate.is_git_fast_path());
+
+    fs::write(root.join("Sources/App.swift"), "let v = 2\n").unwrap();
+    fs::remove_file(root.join("Sources/Old.swift")).unwrap();
+    fs::create_dir_all(root.join("Sources/NewFeature")).unwrap();
+    fs::write(
+        root.join("Sources/NewFeature/Added.swift"),
+        "let added = true\n",
+    )
+    .unwrap();
+    fs::write(root.join("Sources/PreDirty.swift"), "let dirty = 2\n").unwrap();
+
+    let link = finalize_exec_snapshot_review(
+        root,
+        before_mutate,
+        "exec-mutate",
+        Some("op-1"),
+        Some("sess-1"),
+        "mutating command",
+    )
+    .unwrap()
+    .expect("mutating command should generate review");
+    let review = load_review(root, &link.change_id, &link.token).unwrap();
+    let paths: Vec<&str> = review.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        vec![
+            "Sources/App.swift",
+            "Sources/NewFeature/Added.swift",
+            "Sources/Old.swift",
+            "Sources/PreDirty.swift",
+        ]
+    );
+    let pre_dirty = review
+        .files
+        .iter()
+        .find(|f| f.path == "Sources/PreDirty.swift")
+        .unwrap();
+    assert!(pre_dirty.patch.contains("-let dirty = 1"));
+    assert!(pre_dirty.patch.contains("+let dirty = 2"));
+
+    // 3. Command that modifies a file and commits it (HEAD transition) still diffs accurately.
+    git(&["add", "-A"]);
+    git(&["commit", "-m", "checkpoint"]);
+    let before_commit = capture_exec_before_snapshot(root).expect("before commit");
+    fs::write(root.join("Sources/App.swift"), "let v = 3\n").unwrap();
+    git(&["add", "Sources/App.swift"]);
+    git(&["commit", "-m", "bump v"]);
+    let commit_link = finalize_exec_snapshot_review(
+        root,
+        before_commit,
+        "exec-commit",
+        None,
+        None,
+        "commit command",
+    )
+    .unwrap()
+    .expect("head-advancing mutation should generate review");
+    let commit_review = load_review(root, &commit_link.change_id, &commit_link.token).unwrap();
+    assert_eq!(commit_review.stats.files, 1);
+    assert_eq!(commit_review.files[0].path, "Sources/App.swift");
+    assert!(commit_review.files[0].patch.contains("-let v = 2"));
+    assert!(commit_review.files[0].patch.contains("+let v = 3"));
+}
+
+#[test]
+fn exec_snapshot_filesystem_fallback_respects_gitignore_and_tracks_changes() {
+    let dir = tempfile::tempdir().expect("temp non-git dir");
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join(".build/debug")).unwrap();
+    fs::create_dir_all(root.join("custom_out")).unwrap();
+    fs::write(root.join(".gitignore"), "custom_out/\n").unwrap();
+    fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(root.join(".build/debug/blob.txt"), "build-before\n").unwrap();
+    fs::write(root.join("custom_out/gen.txt"), "gen-before\n").unwrap();
+
+    let before = capture_exec_before_snapshot(root).expect("before fs");
+    assert!(!before.is_git_fast_path());
+
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() { println!(\"hi\"); }\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/added.rs"), "pub fn added() {}\n").unwrap();
+    fs::write(root.join(".build/debug/blob.txt"), "build-after\n").unwrap();
+    fs::write(root.join("custom_out/gen.txt"), "gen-after\n").unwrap();
+
+    let link =
+        finalize_exec_snapshot_review(root, before, "exec-fs", None, None, "fs fallback command")
+            .unwrap()
+            .expect("fs fallback should detect real source edits");
+    let review = load_review(root, &link.change_id, &link.token).unwrap();
+    let paths: Vec<&str> = review.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, vec!["src/added.rs", "src/main.rs"]);
 }
