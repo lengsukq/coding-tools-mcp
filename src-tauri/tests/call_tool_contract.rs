@@ -123,6 +123,20 @@ fn check_exec_environment_reports_policy_metadata() {
     let payload = assert_ok(&out);
     assert_eq!(payload["permission_mode"], "trusted");
     assert!(payload["allowed_commands"].is_array());
+    assert_eq!(payload["command_allowlist_enforced"], true);
+    assert!(payload["permission_source"].is_string());
+    assert_eq!(
+        payload["high_risk_temporary_authorization"]["active"],
+        false
+    );
+    assert_eq!(
+        payload["high_risk_temporary_authorization"]["default_minutes"],
+        1
+    );
+    assert_eq!(
+        payload["high_risk_temporary_authorization"]["max_minutes"],
+        10
+    );
 }
 
 #[test]

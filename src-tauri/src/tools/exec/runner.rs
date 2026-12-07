@@ -77,19 +77,40 @@ async fn spawn_session(
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONLEGACYWINDOWSSTDIO", "0");
 
-    let child = command.spawn().map_err(|e| WorkspaceError::ToolDetails {
-        code: "COMMAND_SPAWN_FAILED",
-        message: format!("Failed to start command: {e}"),
-        category: "runtime",
-        retryable: true,
-        details: json!({
-            "termination_reason": "spawn_failed",
-            "recoverable": true,
-            "suggestion": "检查命令路径、权限和运行时环境后重试"
-        }),
-    })?;
-    let session = ctx.sessions.insert(ExecSession::new_with_mode(child, tty));
+    let (child, grant) = crate::tools::risk_grant::spawn_authorized(
+        crate::tools::policy::is_high_risk_command(cmd),
+        || {
+            command.spawn().map_err(|e| WorkspaceError::ToolDetails {
+                code: "COMMAND_SPAWN_FAILED",
+                message: format!("Failed to start command: {e}"),
+                category: "runtime",
+                retryable: true,
+                details: json!({
+                    "termination_reason": "spawn_failed",
+                    "recoverable": true,
+                    "suggestion": "检查命令路径、权限和运行时环境后重试"
+                }),
+            })
+        },
+    )?;
+    let session = ctx
+        .sessions
+        .insert(ExecSession::new_with_mode(child, tty).with_high_risk_grant(grant.clone()));
     session.spawn_readers().await;
+    if let Some((deadline, mut cancel)) = grant {
+        let guarded = session.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = guarded.wait_until_exited() => return,
+                _ = cancel.changed() => {},
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {},
+            }
+            if !guarded.has_exited() {
+                guarded.mark_termination_reason("authorization_ended");
+                guarded.kill_and_wait().await;
+            }
+        });
+    }
     Ok(session)
 }
 
@@ -101,6 +122,7 @@ async fn write_initial_stdin(
         return Ok(());
     }
     let mut stdin_guard = session.stdin.lock().await;
+    session.ensure_input_authorized()?;
     if let Some(stdin) = stdin_guard.as_mut() {
         use tokio::io::AsyncWriteExt;
         stdin

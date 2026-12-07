@@ -156,6 +156,11 @@ fn recovery_contract_value(code: &str, category: &str, retryable: bool, details:
             "Reuse, pause, or finish the active Harness task instead of starting a duplicate task.",
             Some("after the active task is reused or finished"),
         ),
+        "HIGH_RISK_TEMPORARY_AUTHORIZATION_REQUIRED" => (
+            "local_owner_authorization",
+            "Ask the target device owner to enable temporary high-risk command authorization locally. MCP cannot grant it.",
+            Some("after local device owner authorization"),
+        ),
         "DANGEROUS_OPERATION_REQUIRES_CONFIRMATION" => (
             "confirm_and_retry",
             "Retry the original operation with confirm=true only after explicit user authorization.",

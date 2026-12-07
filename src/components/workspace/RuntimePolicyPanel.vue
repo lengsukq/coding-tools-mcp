@@ -25,7 +25,7 @@ const TOOL_OPTIONS = [
 const PERMISSION_OPTIONS = [
   { value: "trusted", label: "受信任" },
   { value: "safe", label: "安全受限" },
-  { value: "dangerous", label: "完全放开" },
+  { value: "dangerous", label: "全命令权限（工作区）" },
 ];
 
 function clonePolicyDraft(source: RuntimePolicyDraft): RuntimePolicyDraft {
@@ -247,9 +247,10 @@ useUnsavedChanges("工作区执行策略", dirty, save);
           v-if="!draft.inheritGlobalExecutionPolicy && draft.permissionMode === 'dangerous'"
           class="ui-banner ui-banner--warning text-xs leading-5"
         >
-          完全放开模式允许执行非白名单命令（如 <code>psql</code> / <code>mysql</code>）并通过 <code>env</code> 向子进程注入环境变量；仍保留工作区目录边界、<code>.git</code> 保护与 Shell 注入拦截。
+          全命令权限无需添加命令白名单；程序仍须存在于 PATH 或有效的工作区入口。此模式不会授权工作区以外的目录或 Shell 组合语法。
         </div>
         <TextField
+          v-if="draft.inheritGlobalExecutionPolicy || draft.permissionMode !== 'dangerous'"
           v-model="draft.allowedCommands"
           label="允许执行的系统命令（逗号分隔）"
           placeholder="python,git,gh,aws,cargo,..."
@@ -262,7 +263,7 @@ useUnsavedChanges("工作区执行策略", dirty, save);
           :rows="4"
           mono
           placeholder="/opt/homebrew/bin&#10;/usr/local/bin&#10;~/.cargo/bin"
-          hint="工作区 PATH 优先于全局 PATH，再回退系统 PATH；命令仍需在白名单内。"
+          hint="工作区 PATH 优先于全局 PATH，再回退系统 PATH；仅受限权限模式需要命令白名单。"
         />
         <div class="ui-inset p-3.5">
           <ToggleSwitch

@@ -73,6 +73,7 @@ mod desktop_shell {
         test_and_sync_upstream_mcp_server, uninstall_software, update_upstream_mcp_disabled_tools,
         update_workspace,
     };
+    use commands::{enable_high_risk_grant, get_high_risk_grant, revoke_high_risk_grant};
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     use tauri::{AppHandle, Emitter, Manager, WindowEvent};
@@ -410,6 +411,9 @@ mod desktop_shell {
                 Ok(())
             })
             .invoke_handler(tauri::generate_handler![
+                get_high_risk_grant,
+                enable_high_risk_grant,
+                revoke_high_risk_grant,
                 get_computer_screen_status,
                 enable_computer_access,
                 approve_computer_screen_request,

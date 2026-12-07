@@ -70,6 +70,128 @@ pub struct PolicySettings {
     pub allow_high_risk_writes: bool,
     pub max_patch_bytes: usize,
     pub permission_mode: PermissionMode,
+    /// Indicates which persisted settings supplied the effective command mode.
+    pub permission_source: &'static str,
+}
+
+pub(crate) fn is_high_risk_command(command: &str) -> bool {
+    if dangerous_command_pattern().is_match(command) {
+        return true;
+    }
+    let Ok(parts) = split_command(command) else {
+        return false;
+    };
+    let Some(program) = parts.first() else {
+        return false;
+    };
+    let program = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    let name = strip_windows_executable_suffix(&program);
+    let flags = &parts[1..];
+    let recursive = flags.iter().any(|a| {
+        a == "--recursive"
+            || a.eq_ignore_ascii_case("-recurse")
+            || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains(['r', 'R']))
+    });
+    match name {
+        "rm" => recursive,
+        "chmod" | "chown" => recursive,
+        "kill" => flags
+            .iter()
+            .any(|a| matches!(a.as_str(), "-9" | "-KILL" | "-SIGKILL")),
+        "taskkill" => flags.iter().any(|a| a.eq_ignore_ascii_case("/f")),
+        "remove-item" => recursive,
+        "rmdir" | "del" => flags.iter().any(|a| a.eq_ignore_ascii_case("/s")),
+        "git" => {
+            flags.iter().any(|a| a == "reset") && flags.iter().any(|a| a == "--hard")
+                || flags.iter().any(|a| a == "clean")
+                    && flags.iter().any(|a| {
+                        a == "--force"
+                            || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains('f'))
+                    })
+                || flags.iter().any(|a| a == "push")
+                    && flags
+                        .iter()
+                        .any(|a| a == "--force" || a.starts_with("--force-with-lease") || a == "-f")
+        }
+        _ => false,
+    }
+}
+
+// Only direct command arguments are covered; this is not an OS sandbox.
+fn high_risk_external_target(
+    parts: &[String],
+    arguments: &Value,
+    workspace: Option<&Workspace>,
+) -> bool {
+    let name = parts[0]
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(&parts[0])
+        .to_ascii_lowercase();
+    let name = strip_windows_executable_suffix(&name);
+    let slash_options = |arg: &str| {
+        matches!(name, "taskkill" | "rmdir" | "del")
+            && matches!(
+                arg.to_ascii_lowercase().as_str(),
+                "/s" | "/q" | "/f" | "/t" | "/pid" | "/im"
+            )
+    };
+    let targets = parts[1..]
+        .iter()
+        .filter(|arg| !slash_options(arg))
+        .cloned()
+        .collect::<Vec<_>>();
+    if contains_external_path(&targets, workspace) {
+        return true;
+    }
+    if name == "git"
+        && targets.iter().any(|a| {
+            a == "-C"
+                || a.starts_with("-C")
+                || a.starts_with("--git-dir")
+                || a.starts_with("--work-tree")
+        })
+    {
+        // Do not let a temporary grant redirect Git to a different repository.
+        return true;
+    }
+    if !matches!(
+        name,
+        "rm" | "chmod" | "chown" | "remove-item" | "rmdir" | "del"
+    ) {
+        return false;
+    }
+    let Some(workspace) = workspace else {
+        return false;
+    };
+    let workdir = arguments
+        .get("workdir")
+        .or_else(|| arguments.get("cwd"))
+        .and_then(Value::as_str)
+        .unwrap_or(".");
+    let Ok(base) = resolve_workdir(workspace, workdir) else {
+        return true;
+    };
+    // Reject root/protected directory and symlink-resolved targets. For chmod
+    // and chown the mode/owner operand is not a path, so skip it.
+    let mut operands = targets.iter().filter(|a| !a.starts_with('-'));
+    if matches!(name, "chmod" | "chown") {
+        operands.next();
+    }
+    operands.any(|arg| {
+        let normalized = arg.replace('\\', "/");
+        if normalized.starts_with('~') || normalized.contains(['*', '?', '[', ']']) { return true; }
+        let path = base.path.join(&normalized);
+        if path.components().any(|c| c == Component::ParentDir) { return true; }
+        let Some(existing) = path.ancestors().find(|p| p.exists() || p.is_symlink()) else { return true; };
+        let Ok(canonical) = existing.canonicalize() else { return true; };
+        !canonical.starts_with(workspace.root()) || canonical == workspace.root() && path.exists()
+            || canonical.components().any(|c| matches!(c, Component::Normal(part) if part.eq_ignore_ascii_case(".git") || part.eq_ignore_ascii_case(".github")))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +236,7 @@ impl Default for PolicySettings {
             allow_high_risk_writes: false,
             max_patch_bytes: 200_000,
             permission_mode: PermissionMode::trusted(),
+            permission_source: "default",
         }
     }
 }
@@ -129,6 +252,7 @@ impl PolicySettings {
             allow_high_risk_writes: runtime.allow_high_risk_writes,
             max_patch_bytes: 200_000,
             permission_mode: runtime.permission_mode.clone().into(),
+            permission_source: "workspace",
         }
     }
 
@@ -149,6 +273,7 @@ impl PolicySettings {
             allow_high_risk_writes: runtime.allow_high_risk_writes,
             max_patch_bytes: 200_000,
             permission_mode: global.global_permission_mode.clone().into(),
+            permission_source: "global",
         }
     }
 
@@ -159,6 +284,10 @@ impl PolicySettings {
     pub fn skip_permission_gates(&self) -> bool {
         self.permission_mode.skip_permission_gates()
     }
+
+    pub(crate) fn allows_system_command(&self, name: &str) -> bool {
+        self.skip_permission_gates() || is_allowlisted_program(self, name)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -167,8 +296,12 @@ pub enum PolicyError {
     ProtectedRepositoryAsset(String),
     #[error("DANGEROUS_OPERATION_REQUIRES_CONFIRMATION: {0}")]
     ConfirmationRequired(String),
+    #[error("HIGH_RISK_TEMPORARY_AUTHORIZATION_REQUIRED: {0}")]
+    TemporaryAuthorizationRequired(String),
     #[error("{0}")]
     CommandNotAllowlisted(String),
+    #[error("{0}")]
+    WorkspacePathRestricted(String),
     #[error("{0}")]
     ShellSyntaxRejected(String),
     #[error("{0}")]
@@ -286,7 +419,31 @@ pub fn validate_command_for_workspace(
             "Shell chaining, redirection and expansion are not allowed".into(),
         ));
     }
-    let is_dangerous = dangerous_command_pattern().is_match(command);
+    let program = parts[0]
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(&parts[0])
+        .to_ascii_lowercase();
+    let program = strip_windows_executable_suffix(&program);
+    // A temporary workspace grant does not permit direct disk management.
+    if program == "mkfs"
+        || program.starts_with("mkfs.")
+        || matches!(
+            program,
+            "diskpart" | "newfs" | "format.com" | "clear-disk" | "format-volume"
+        )
+        || (cfg!(windows) && program == "format")
+        || (program == "diskutil"
+            && parts[1..].iter().any(|part| {
+                matches!(
+                    part.to_ascii_lowercase().as_str(),
+                    "erasedisk" | "erasevolume" | "partitiondisk" | "secureerase"
+                )
+            }))
+    {
+        return Err(PolicyError::Rejected("Direct disk formatting/partitioning is not permitted by workspace command authorization".into()));
+    }
+    let is_dangerous = is_high_risk_command(command);
     let is_interpreter_mutation = interpreter_mutation_pattern().is_match(command);
     if (is_dangerous || is_interpreter_mutation)
         && command_targets_protected_repository_asset(command)
@@ -295,20 +452,18 @@ pub fn validate_command_for_workspace(
             "禁止删除或递归清空 .git/.github".into(),
         ));
     }
-    if is_interpreter_mutation && contains_external_path(&parts[1..], workspace) {
-        return Err(PolicyError::Rejected(
+    if (is_interpreter_mutation && contains_external_path(&parts[1..], workspace))
+        || (is_dangerous && high_risk_external_target(&parts, arguments, workspace))
+    {
+        return Err(PolicyError::WorkspacePathRestricted(
             "WORKSPACE_PATH_PROTECTED: workspace scope 禁止通过子进程写入 Workspace 外部路径"
                 .into(),
         ));
     }
-    if is_dangerous
-        && !arguments
-            .get("confirm")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    {
-        return Err(PolicyError::ConfirmationRequired(
-            "dangerous command requires confirm=true".into(),
+    if is_dangerous && !crate::tools::risk_grant::active() {
+        return Err(PolicyError::TemporaryAuthorizationRequired(
+            "请由目标设备所有者在本机设置中开启高风险命令临时授权；confirm=true 不能代替授权"
+                .into(),
         ));
     }
     if !policy.skip_permission_gates() {
@@ -328,7 +483,7 @@ pub fn validate_command_for_workspace(
                     .workspace_script_extensions
                     .iter()
                     .any(|extension| base_name.to_ascii_lowercase().ends_with(extension));
-        if !(is_allowlisted_program(policy, base_name)
+        if !(policy.allows_system_command(base_name)
             || (policy.workspace_local_entries && workspace_entry_candidate))
         {
             let stem = strip_windows_executable_suffix(base_name);
@@ -431,7 +586,7 @@ fn validate_exec_boundary(
         .and_then(Value::as_str)
         .unwrap_or("workspace");
     if filesystem_scope != "workspace" {
-        return Err(PolicyError::Rejected(
+        return Err(PolicyError::WorkspacePathRestricted(
             "EXTERNAL_EXECUTION_NOT_ALLOWED: exec_command 只允许在 Workspace 内执行".into(),
         ));
     }
@@ -441,13 +596,13 @@ fn validate_exec_boundary(
             if path.components().any(|part| part == Component::ParentDir)
                 || (path.is_absolute() && workspace.is_none())
             {
-                return Err(PolicyError::Rejected(
+                return Err(PolicyError::WorkspacePathRestricted(
                     "workdir must stay inside the configured workspace".into(),
                 ));
             }
             if let Some(workspace) = workspace {
                 resolve_workdir(workspace, workdir)
-                    .map_err(|err| PolicyError::Rejected(err.message()))?;
+                    .map_err(|err| PolicyError::WorkspacePathRestricted(err.message()))?;
             }
         }
     }
@@ -718,6 +873,7 @@ mod tests {
 
         let policy = PolicySettings::from_runtime_and_global(&runtime, &global);
         assert_eq!(policy.permission_mode.as_str(), "trusted");
+        assert_eq!(policy.permission_source, "global");
         assert!(policy.allowed_commands.contains("global-tool"));
         assert!(!policy.allowed_commands.contains("workspace-only"));
         assert!(policy.allow_high_risk_writes);
@@ -739,6 +895,7 @@ mod tests {
 
         let policy = PolicySettings::from_runtime_and_global(&runtime, &global);
         assert_eq!(policy.permission_mode.as_str(), "safe");
+        assert_eq!(policy.permission_source, "workspace");
         assert!(policy.allowed_commands.contains("workspace-only"));
         assert!(!policy.allowed_commands.contains("global-tool"));
     }
@@ -796,6 +953,31 @@ mod tests {
         )
         .is_err());
         assert!(validate_command(&json!({ "cmd": "psql --version" }), &trusted).is_err());
+    }
+
+    #[test]
+    fn inherited_dangerous_mode_accepts_unlisted_programs_without_expanding_scope() {
+        let runtime = crate::workspace::RuntimeConfig {
+            inherit_global_execution_policy: true,
+            permission_mode: "safe".into(),
+            ..Default::default()
+        };
+        let global = crate::settings::AppSettings {
+            global_permission_mode: "dangerous".into(),
+            ..Default::default()
+        };
+        let policy = PolicySettings::from_runtime_and_global(&runtime, &global);
+        assert!(
+            validate_command(&json!({"cmd": "unlisted-test-command --version"}), &policy).is_ok()
+        );
+        assert!(matches!(
+            validate_command(&json!({"cmd": "pwd", "filesystem_scope": "host"}), &policy),
+            Err(PolicyError::WorkspacePathRestricted(_))
+        ));
+        assert!(matches!(
+            validate_command(&json!({"cmd": "pwd", "workdir": ".."}), &policy),
+            Err(PolicyError::WorkspacePathRestricted(_))
+        ));
     }
 
     #[test]

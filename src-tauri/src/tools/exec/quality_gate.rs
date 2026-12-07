@@ -93,6 +93,7 @@ pub(super) fn quality_gate(ctx: &ToolContext, args: &Value) -> Result<Value, Wor
         let step_start = Instant::now();
         let policy_args = json!({
             "cmd": check.command,
+            "workdir": workdir.to_string_lossy(),
             "filesystem_scope": "workspace",
             "timeout_ms": timeout_ms
         });
@@ -105,7 +106,14 @@ pub(super) fn quality_gate(ctx: &ToolContext, args: &Value) -> Result<Value, Wor
                 crate::async_rt::block_on(run_command(ctx, &check.command, &workdir, &options))
             }
             Err(error) => Err(WorkspaceError::ToolDetails {
-                code: "POLICY_REJECTED",
+                code: if matches!(
+                    error,
+                    crate::tools::policy::PolicyError::TemporaryAuthorizationRequired(_)
+                ) {
+                    "HIGH_RISK_TEMPORARY_AUTHORIZATION_REQUIRED"
+                } else {
+                    "POLICY_REJECTED"
+                },
                 message: error.to_string(),
                 category: "policy",
                 retryable: false,

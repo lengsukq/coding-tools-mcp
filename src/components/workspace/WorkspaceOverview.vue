@@ -46,6 +46,9 @@ async function loadActivity() {
 }
 
 const mcp = computed(() => peekCachedGlobalMcpOverview());
+const effectivePermission = computed(() => props.profile.runtime.inherit_global_execution_policy
+  ? (globalQuery.value.error || globalQuery.value.stale ? undefined : mcp.value?.globalPermissionMode)
+  : props.profile.runtime.permission_mode);
 const changes = computed(() =>
   git.value ? (git.value.available ? git.value.changedFiles : 0) + git.value.subRepositories.reduce((n, r) => n + r.changedFiles, 0) : null,
 );
@@ -254,7 +257,11 @@ onMounted(() => {
           </div>
           <div class="ui-data-row text-sm">
             <span class="text-[var(--ui-text-secondary)]">权限来源</span>
-            <strong class="font-medium">{{ profile.runtime.inherit_global_execution_policy ? "继承全局" : statusPresentation(profile.runtime.permission_mode).label }}</strong>
+            <strong class="font-medium">{{ profile.runtime.inherit_global_execution_policy ? "继承全局" : "工作区覆盖" }}</strong>
+          </div>
+          <div class="ui-data-row text-sm">
+            <span class="text-[var(--ui-text-secondary)]">生效命令权限</span>
+            <strong class="font-medium">{{ effectivePermission === "dangerous" ? "全命令权限" : effectivePermission ? statusPresentation(effectivePermission).label : "待确认" }}</strong>
           </div>
           <div class="ui-data-row text-sm">
             <span class="text-[var(--ui-text-secondary)]">开发历史记录</span>

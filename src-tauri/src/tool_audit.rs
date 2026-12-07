@@ -183,7 +183,21 @@ impl ToolAuditCall {
             (None, None)
         };
 
-        let action_name = if tool_name.starts_with("computer_") {
+        let risk_cmd = if tool_name == "exec_command" {
+            body.pointer("/params/arguments/cmd")
+        } else if tool_name == "workspace_invoke"
+            && delegated_tool.as_deref() == Some("exec_command")
+        {
+            body.pointer("/params/arguments/arguments/cmd")
+        } else {
+            None
+        };
+        let action_name = if risk_cmd
+            .and_then(Value::as_str)
+            .is_some_and(crate::tools::policy::is_high_risk_command)
+        {
+            Some("high_risk_command".into())
+        } else if tool_name.starts_with("computer_") {
             body.pointer("/params/arguments/action")
                 .and_then(Value::as_str)
                 .filter(|name| is_auditable_computer_action(name))

@@ -103,6 +103,9 @@ pub fn server_info(ctx: &ToolContext, args: &Value) -> Result<Value, WorkspaceEr
         "supported_protocol_versions": crate::mcp::SUPPORTED_PROTOCOL_VERSIONS,
         "workspace": ctx.workspace.root_display(),
         "permission_mode": ctx.policy.permission_mode.as_str(),
+        "permission_source": ctx.policy.permission_source,
+        "command_allowlist_enforced": !ctx.policy.skip_permission_gates(),
+        "high_risk_temporary_authorization": crate::tools::risk_grant::status(),
         "default_cwd": ctx.default_cwd_display(),
         "network_allowed": ctx.policy.network_allowed(),
         "tool_profile": ctx.tool_profile.as_str(),
@@ -131,7 +134,10 @@ pub fn check_exec_environment(ctx: &ToolContext) -> Result<Value, WorkspaceError
     Ok(tool_ok(json!({
         "workspace": ctx.workspace.root_display(),
         "permission_mode": ctx.policy.permission_mode.as_str(),
+        "permission_source": ctx.policy.permission_source,
+        "command_allowlist_enforced": !ctx.policy.skip_permission_gates(),
         "network_allowed": ctx.policy.network_allowed(),
+        "high_risk_temporary_authorization": crate::tools::risk_grant::status(),
         "landlock_enabled": false,
         "filesystem_sandbox": {
             "available": false,

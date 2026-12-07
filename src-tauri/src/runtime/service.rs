@@ -35,6 +35,7 @@ pub struct GlobalMcpSessionDto {
 #[serde(rename_all = "camelCase")]
 pub struct GlobalMcpOverviewDto {
     pub state: String,
+    pub global_permission_mode: String,
     pub local_endpoint: String,
     pub public_endpoint: String,
     pub workspace_count: usize,
@@ -93,6 +94,11 @@ pub fn collect_global_mcp_overview(state: &AppState) -> AppResult<GlobalMcpOverv
         .collect::<Vec<_>>();
     Ok(GlobalMcpOverviewDto {
         state: runtime.state,
+        global_permission_mode: state
+            .gateway
+            .effective_settings()
+            .global_permission_mode
+            .clone(),
         local_endpoint: runtime.local_endpoint,
         public_endpoint: runtime.public_endpoint,
         workspace_count: workspaces.len(),

@@ -160,7 +160,7 @@ fn execution_failure_result(error: &WorkspaceError, command: &str, cwd: &Path) -
     };
     if !matches!(
         code,
-        "COMMAND_REJECTED" | "COMMAND_SPAWN_FAILED" | "TIMEOUT"
+        "COMMAND_REJECTED" | "COMMAND_NOT_FOUND" | "COMMAND_SPAWN_FAILED" | "TIMEOUT"
     ) {
         return None;
     }
@@ -189,7 +189,10 @@ fn execution_failure_result(error: &WorkspaceError, command: &str, cwd: &Path) -
         object.insert("filesystem_scope".into(), json!("workspace"));
         object.insert("sandbox_enforced".into(), Value::Bool(false));
         object.insert("execution_boundary".into(), json!("policy_only"));
-        object.insert("child_process".into(), Value::Bool(true));
+        object.insert(
+            "child_process".into(),
+            Value::Bool(code != "COMMAND_NOT_FOUND"),
+        );
         object.insert("transport_ok".into(), Value::Bool(true));
         object.insert("command_ok".into(), Value::Bool(false));
         object.insert("error".into(), error_value);
@@ -251,12 +254,12 @@ mod tests {
     fn 程序不存在时返回统一执行结果() {
         assert_failure_result(
             WorkspaceError::Tool {
-                code: "COMMAND_REJECTED",
+                code: "COMMAND_NOT_FOUND",
                 message: "Program not found on PATH: missing-command".into(),
                 category: "runtime",
                 retryable: false,
             },
-            "COMMAND_REJECTED",
+            "COMMAND_NOT_FOUND",
         );
     }
 

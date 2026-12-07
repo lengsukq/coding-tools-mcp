@@ -491,7 +491,7 @@ fn exec_schema(name: &str) -> Option<Value> {
                 "checks": { "type": "array", "items": { "type": "string" }, "description": "For quality_gate, filter discovered checks by id (for example package:test) or category (lint/check/typecheck/test/build/format)." },
                 "dry_run": { "type": "boolean", "default": false },
                 "stop_on_failure": { "type": "boolean", "default": true },
-                "confirm": { "type": "boolean", "default": false },
+                "confirm": { "type": "boolean", "default": false, "description": "Legacy confirmation flag. Classified high-risk commands require temporary authorization from the target device owner's local UI; this flag cannot grant it." },
                 "filesystem_scope": { "type": "string", "enum": ["workspace"], "default": "workspace" },
                 "reason": { "type": "string", "default": "" }
             },

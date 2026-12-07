@@ -131,6 +131,7 @@ export interface GlobalMcpSessionDto {
 
 export interface GlobalMcpOverviewDto {
   state: RuntimeState;
+  globalPermissionMode?: string;
   localEndpoint: string;
   publicEndpoint: string;
   workspaceCount: number;

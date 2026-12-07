@@ -12,6 +12,7 @@ pub mod planning;
 pub mod policy;
 pub mod registry;
 mod review_tool;
+pub(crate) mod risk_grant;
 mod runtime_info;
 pub mod session;
 pub mod skill;

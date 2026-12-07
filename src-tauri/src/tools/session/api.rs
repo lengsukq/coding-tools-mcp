@@ -261,6 +261,7 @@ pub fn write_stdin(store: &SessionStore, args: &Value) -> Result<Value, Workspac
 
         if !chars.is_empty() {
             let mut stdin_guard = session.stdin.lock().await;
+            session.ensure_input_authorized()?;
             let stdin = stdin_guard.as_mut().ok_or_else(|| WorkspaceError::Tool {
                 code: "SESSION_CLOSED",
                 message: "Session stdin is closed.".into(),

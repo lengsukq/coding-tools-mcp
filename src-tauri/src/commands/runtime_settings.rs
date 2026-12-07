@@ -4,6 +4,21 @@ use tauri::{AppHandle, Manager, State};
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult};
 
+#[tauri::command]
+pub fn get_high_risk_grant() -> serde_json::Value {
+    crate::tools::risk_grant::status()
+}
+
+#[tauri::command]
+pub fn enable_high_risk_grant(minutes: u64) -> AppResult<serde_json::Value> {
+    crate::tools::risk_grant::local_enable(minutes).map_err(AppError::Message)
+}
+
+#[tauri::command]
+pub fn revoke_high_risk_grant() -> serde_json::Value {
+    crate::tools::risk_grant::local_revoke()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalRuntimeSettingsDto {

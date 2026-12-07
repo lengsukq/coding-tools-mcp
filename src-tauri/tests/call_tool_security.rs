@@ -25,6 +25,49 @@ fn read_file_rejects_symlink_escape() {
 }
 
 #[test]
+fn full_command_permission_still_requires_local_temporary_authorization() {
+    let fx = tiny_js_fixture();
+    let mut ctx = ctx_for(&fx.root);
+    ctx.policy.permission_mode = "dangerous".into();
+    for command in [
+        "rm -fr temp-dir",
+        "git reset --hard HEAD",
+        "git clean --force",
+        "git push --force",
+        "chmod -R 755 temp-dir",
+        "kill -9 123",
+        "taskkill /F /PID 123",
+    ] {
+        let out = invoke(
+            &ctx,
+            "exec_command",
+            json!({"cmd": command, "confirm": true}),
+        );
+        assert_eq!(
+            out["error"]["code"], "HIGH_RISK_TEMPORARY_AUTHORIZATION_REQUIRED",
+            "{command}: {out}"
+        );
+    }
+    assert_ok(&invoke(
+        &ctx,
+        "exec_command",
+        json!({"cmd": "git --version"}),
+    ));
+    for command in [
+        "mkfs.ext4 /dev/test",
+        "diskpart",
+        "diskutil eraseDisk APFS test /dev/test",
+    ] {
+        let out = invoke(
+            &ctx,
+            "exec_command",
+            json!({"cmd": command, "confirm": true}),
+        );
+        assert_eq!(out["error"]["code"], "POLICY_REJECTED", "{command}: {out}");
+    }
+}
+
+#[test]
 fn high_risk_github_patch_is_allowed_when_workspace_setting_is_enabled() {
     let fx = tiny_js_fixture();
     let mut ctx = ctx_for(&fx.root);
@@ -183,11 +226,35 @@ fn exec_command_rejects_workdir_escape_via_policy() {
 fn exec_command_allows_workspace_child_process_during_transition() {
     let fx = tiny_js_fixture();
     let ctx = ctx_for(&fx.root);
-    let out = invoke(&ctx, "exec_command", json!({"cmd": "python --version"}));
+    let out = invoke(&ctx, "exec_command", json!({"cmd": "git --version"}));
     let result = assert_ok(&out);
     assert_eq!(result["filesystem_scope"], "workspace");
     assert_eq!(result["sandbox_enforced"], false);
     assert_eq!(result["child_process"], true);
+    assert_eq!(result["command_ok"], true);
+}
+
+#[test]
+fn exec_command_distinguishes_unlisted_missing_and_restricted_path() {
+    let fx = tiny_js_fixture();
+    let mut ctx = ctx_for(&fx.root);
+    let name = "coding-tools-test-nonexistent-executable-8a53b219";
+    let denied = invoke(&ctx, "exec_command", json!({"cmd": name}));
+    assert_eq!(
+        denied["error"]["details"]["reason"],
+        "command_not_allowlisted"
+    );
+    ctx.policy.permission_mode = "dangerous".into();
+    let missing = invoke(&ctx, "exec_command", json!({"cmd": name}));
+    let result = assert_ok(&missing);
+    assert_eq!(result["error"]["code"], "COMMAND_NOT_FOUND");
+    assert_eq!(result["child_process"], false);
+    assert_eq!(result["command_ok"], false);
+    let restricted = invoke(&ctx, "exec_command", json!({"cmd": "pwd", "workdir": ".."}));
+    assert_eq!(
+        restricted["error"]["details"]["reason"],
+        "workspace_path_restricted"
+    );
 }
 
 #[test]
@@ -216,14 +283,14 @@ fn exec_command_rejects_disallowed_destructive_command() {
 }
 
 #[test]
-fn dangerous_command_requires_explicit_confirmation() {
+fn dangerous_command_cannot_self_authorize_with_confirmation() {
     let policy = coding_tools_mcp_desktop_lib::tools::policy::PolicySettings::default();
     let accepted = coding_tools_mcp_desktop_lib::tools::policy::validate_tool_arguments(
         "exec_command",
         &json!({"cmd": "git reset --hard HEAD", "confirm": true}),
         &policy,
     );
-    assert!(accepted.is_ok());
+    assert!(matches!(accepted, Err(coding_tools_mcp_desktop_lib::tools::policy::PolicyError::TemporaryAuthorizationRequired(_))));
 }
 
 #[test]

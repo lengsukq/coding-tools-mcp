@@ -4,6 +4,8 @@
 
 <h1 align="center">Coding Tools MCP</h1>
 
+高风险命令临时授权：在桌面应用「执行权限」中由设备所有者主动开启，默认 1 分钟，最长 10 分钟。即使处于全命令权限模式，已识别的高风险命令仍需要此授权；MCP 的 `confirm=true` 不能代替它。到期、撤销或应用重启后失效；已启动的相关直接子进程会被请求终止，但不会回滚已完成的操作。仅对目标设备生效，不扩大工作区路径范围。无头运行时目前不提供开启入口；此机制是命令策略检查，不是操作系统沙箱。
+
 <p align="center">
   一次连接，让任意兼容 MCP 的 AI Harness 开发你的多台设备，并统一聚合所有外部 MCP。
 </p>
@@ -21,6 +23,8 @@
 </p>
 
 Coding Tools MCP 是一个 **本地优先、跨设备、与模型及 Agent Harness 解耦的 AI 开发运行时**。连接一次 MCP，即可让兼容的 AI 客户端访问本机、其他电脑和云服务器上的授权工作区，并持续完成真实软件工程任务。
+
+命令权限：工作区可继承全局策略或独立覆盖。全命令权限（`dangerous`）无需逐条配置普通命令白名单，但不代表主机终端授权；仍保留工作区路径和危险操作检查。使用 `check_exec_environment` 或 `server_info` 查看生效模式、来源和白名单是否执行。命令不存在（`COMMAND_NOT_FOUND`）、未获授权与路径受限应分别排查，不能通过追加白名单解决所有问题。当前 `filesystem_scope` 仍仅支持 `workspace`；主机终端的独立授权设计见 [设计说明](docs/host-terminal-design.md)。
 
 <p align="center">
   <img src="docs/images/mcp-federation.svg" alt="多个 AI Harness 通过统一 MCP 网关访问本机、远程电脑与 Linux 服务器" width="920">

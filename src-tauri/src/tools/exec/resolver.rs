@@ -42,7 +42,7 @@ pub(super) fn resolve_program(
     };
     if candidate.is_file() {
         let resolved = candidate.canonicalize().map_err(|_| WorkspaceError::Tool {
-            code: "COMMAND_REJECTED",
+            code: "COMMAND_NOT_FOUND",
             message: format!("Program not found: {trimmed}"),
             category: "runtime",
             retryable: false,
@@ -61,7 +61,7 @@ pub(super) fn resolve_program(
             .and_then(|name| name.to_str())
             .unwrap_or("");
         let allowlisted = is_allowlisted_program(policy, base_name);
-        let is_path_entry = (allowlisted || policy.skip_permission_gates())
+        let is_path_entry = policy.allows_system_command(base_name)
             && (which_on_path(base_name, cwd, search_path)
                 .and_then(|path| path.canonicalize().ok())
                 .is_some_and(|path| path == resolved)
@@ -111,7 +111,7 @@ pub(super) fn resolve_program(
 
     if explicit_path {
         return Err(WorkspaceError::Tool {
-            code: "COMMAND_REJECTED",
+            code: "COMMAND_NOT_FOUND",
             message: format!("Program not found: {trimmed}"),
             category: "runtime",
             retryable: false,
@@ -121,7 +121,7 @@ pub(super) fn resolve_program(
     which_on_path(trimmed, cwd, search_path)
         .map(|p| p.to_string_lossy().into_owned())
         .ok_or_else(|| WorkspaceError::Tool {
-            code: "COMMAND_REJECTED",
+            code: "COMMAND_NOT_FOUND",
             message: format!("Program not found on PATH: {trimmed}"),
             category: "runtime",
             retryable: false,

@@ -4,6 +4,8 @@
 
 <h1 align="center">Coding Tools MCP</h1>
 
+Temporary high-risk command authorization is a separate, local desktop opt-in: 1 minute by default, at most 10 minutes. Classified high-risk commands require it even in full command mode; MCP `confirm=true` cannot grant it. Expiry, revocation or application restart invalidates authorization; associated direct child processes are requested to stop, without rolling back completed effects. The grant applies to the target device only and does not extend workspace scope. Headless runtimes have no grant activation entry point yet. This is a command policy, not an OS sandbox.
+
 <p align="center">
   Connect once. Develop across all your devices and aggregate every external MCP behind one gateway.
 </p>
@@ -21,6 +23,8 @@
 </p>
 
 Coding Tools MCP is a **local-first, cross-device AI development runtime, independent of the model and agent harness**. Connect once over MCP to access authorized workspaces on your own machine, peer computers and cloud servers, and carry real software engineering work across conversations.
+
+Command permissions: workspaces can inherit or override the global policy. Full command permissions (`dangerous`) bypass ordinary command allowlists, but do not grant host-terminal access or remove workspace path and dangerous-operation checks. Use `check_exec_environment` or `server_info` to inspect the effective mode, its source and allowlist enforcement. Distinguish missing programs (`COMMAND_NOT_FOUND`), denied commands and restricted paths. Currently `filesystem_scope` only supports `workspace`; see the [host-terminal design](docs/host-terminal-design.md) for the separate authorization proposal.
 
 <p align="center">
   <img src="docs/images/mcp-federation.svg" alt="Multiple AI harnesses access local, peer and Linux server workspaces through a single MCP gateway" width="920">

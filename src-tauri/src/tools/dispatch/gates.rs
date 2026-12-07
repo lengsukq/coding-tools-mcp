@@ -16,6 +16,12 @@ pub(super) fn policy_tool_err(err: PolicyError) -> Value {
             "policy_rejected",
             "根据错误信息修正参数后重试",
         ),
+        PolicyError::TemporaryAuthorizationRequired(message) => (
+            "HIGH_RISK_TEMPORARY_AUTHORIZATION_REQUIRED",
+            message,
+            "local_temporary_authorization_required",
+            "由目标设备所有者在本机设置中开启临时授权，AI 不能自行授权",
+        ),
         PolicyError::ConfirmationRequired(message) => (
             "DANGEROUS_OPERATION_REQUIRES_CONFIRMATION",
             message,
@@ -25,8 +31,14 @@ pub(super) fn policy_tool_err(err: PolicyError) -> Value {
         PolicyError::CommandNotAllowlisted(message) => (
             "POLICY_REJECTED",
             message,
-            "command_rejected",
-            "改用允许的命令，或调整工作区命令白名单",
+            "command_not_allowlisted",
+            "检查当前生效的权限模式及其继承来源；仅在受限模式下需要调整命令白名单",
+        ),
+        PolicyError::WorkspacePathRestricted(message) => (
+            "POLICY_REJECTED",
+            message,
+            "workspace_path_restricted",
+            "检查工作目录及文件系统访问范围；增加命令白名单不能解除路径限制",
         ),
         PolicyError::ShellSyntaxRejected(message) => (
             "POLICY_REJECTED",

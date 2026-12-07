@@ -3,12 +3,13 @@ import GlassCard from "$src/components/ui/GlassCard.vue";
 import SaveBar from "$src/components/ui/SaveBar.vue";
 import SelectField from "$src/components/ui/SelectField.vue";
 import TextAreaField from "$src/components/ui/TextAreaField.vue";
+import HighRiskGrantCard from "$src/components/settings/HighRiskGrantCard.vue";
 import type { GlobalRuntimeSettingsDto } from "$lib/api/settings";
 
 const PERMISSION_OPTIONS = [
   { value: "trusted", label: "受信任（推荐）" },
   { value: "safe", label: "安全受限" },
-  { value: "dangerous", label: "完全放开" },
+  { value: "dangerous", label: "全命令权限（工作区）" },
 ];
 
 defineProps<{
@@ -43,9 +44,10 @@ const emit = defineEmits<{
         v-if="runtime.permissionMode === 'dangerous'"
         class="ui-banner ui-banner--warning text-xs leading-5"
       >
-        完全放开模式允许执行非白名单命令（如 <code>psql</code> / <code>mysql</code>）并通过 <code>env</code> 向子进程注入环境变量；仍保留工作区目录边界、<code>.git</code> 保护与 Shell 注入拦截。
+        全命令权限无需添加命令白名单；程序仍须存在于 PATH 或有效的工作区入口。此模式不会授权工作区以外的目录或 Shell 组合语法。
       </div>
       <TextAreaField
+        v-if="runtime.permissionMode !== 'dangerous'"
         :model-value="runtime.allowedCommands"
         label="默认允许的系统命令（逗号分隔）"
         :rows="4"
@@ -61,6 +63,7 @@ const emit = defineEmits<{
         @update:model-value="emit('update-runtime', { executablePaths: $event })"
       />
       <SaveBar :dirty="dirty" :busy="saving" :error="error" @save="emit('save')" />
+      <HighRiskGrantCard />
     </div>
   </GlassCard>
 </template>

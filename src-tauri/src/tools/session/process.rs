@@ -14,6 +14,7 @@ pub struct ExecSession {
     pub stdin: AsyncMutex<Option<ChildStdin>>,
     stdin_open: Mutex<bool>,
     interactive: bool,
+    high_risk_grant: Option<crate::tools::risk_grant::GrantTicket>,
     stdout: Mutex<RetainedBuffer>,
     stderr: Mutex<RetainedBuffer>,
     output_store: Option<Arc<CommandOutputStore>>,
@@ -48,6 +49,7 @@ impl ExecSession {
             stdin: AsyncMutex::new(stdin),
             stdin_open: Mutex::new(stdin_open),
             interactive,
+            high_risk_grant: None,
             stdout: Mutex::new(RetainedBuffer::default()),
             stderr: Mutex::new(RetainedBuffer::default()),
             output_store: None,
@@ -64,6 +66,25 @@ impl ExecSession {
             termination_reason: Mutex::new(None),
             reader_tasks: AsyncMutex::new(Vec::new()),
         }
+    }
+
+    pub(crate) fn with_high_risk_grant(
+        mut self,
+        grant: Option<crate::tools::risk_grant::GrantTicket>,
+    ) -> Self {
+        self.high_risk_grant = grant;
+        self
+    }
+
+    pub(crate) fn ensure_input_authorized(&self) -> Result<(), WorkspaceError> {
+        if self
+            .high_risk_grant
+            .as_ref()
+            .is_some_and(|grant| !crate::tools::risk_grant::ticket_active(grant))
+        {
+            return Err(crate::tools::risk_grant::denied());
+        }
+        Ok(())
     }
 
     pub(super) fn attach_output_store(&mut self, output_store: Arc<CommandOutputStore>) {
@@ -357,7 +378,11 @@ impl ExecSession {
         } else {
             match reason {
                 "killed" => "killed",
-                "timeout" | "spawn_failed" | "crashed" | "server_restart" => "failed",
+                "timeout"
+                | "spawn_failed"
+                | "crashed"
+                | "server_restart"
+                | "authorization_ended" => "failed",
                 _ => "exited",
             }
         };

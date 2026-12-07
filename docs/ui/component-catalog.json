@@ -16,6 +16,7 @@
         "src/components/settings/GatewayHealthCard.vue",
         "src/components/settings/GatewayTunnelConfigCard.vue",
         "src/components/settings/GeneralContextCard.vue",
+        "src/components/settings/HighRiskGrantCard.vue",
         "src/components/settings/KeyValueSecretEditor.vue",
         "src/components/settings/LanLocalDeviceCard.vue",
         "src/components/settings/LanPeersDiscoveryCard.vue",
@@ -41,7 +42,7 @@
         "src/views/ToolAuditView.vue",
         "src/views/WorkspaceView.vue"
       ],
-      "count": 36
+      "count": 37
     },
     {
       "name": "ConfirmDialog",
@@ -166,6 +167,7 @@
         "src/components/settings/GatewayTunnelConfigCard.vue",
         "src/components/settings/GeneralPermissionsCard.vue",
         "src/components/settings/GeneralProxyCard.vue",
+        "src/components/settings/HighRiskGrantCard.vue",
         "src/components/settings/LanLocalDeviceCard.vue",
         "src/components/workspace/RuntimePolicyPanel.vue",
         "src/views/ComponentGalleryView.vue",
@@ -173,7 +175,7 @@
         "src/views/settings/GeneralSettingsView.vue",
         "src/views/settings/SoftwareSettingsView.vue"
       ],
-      "count": 9
+      "count": 10
     },
     {
       "name": "StatusPill",
