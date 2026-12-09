@@ -5,7 +5,7 @@
 <h1 align="center">Coding Tools MCP</h1>
 
 <p align="center">
-  Connect once. Develop across all your devices and aggregate every external MCP behind one gateway.
+  One MCP gateway for your AI clients, devices, projects and development tools.
 </p>
 
 <p align="center">
@@ -20,125 +20,120 @@
   <a href="README.md">中文</a> · <a href="README.en.md">English</a> · <a href="https://github.com/lengsukq/coding-tools-mcp/releases/latest">Download latest</a>
 </p>
 
-Coding Tools MCP is a **local-first, cross-device AI development runtime, independent of the model and agent harness**. Connect once over MCP to access authorized workspaces on your own machine, peer computers and cloud servers, and carry real software engineering work across conversations.
+Coding Tools MCP is a **cross-device AI development workbench and unified MCP gateway** for developers.
 
-**Origins and acknowledgments:** This community-maintained downstream runtime originates from [Coding Tools MCP by xyTom](https://github.com/xyTom/coding-tools-mcp) and builds on [mybolide's Rust/Tauri desktop version](https://github.com/mybolide/coding-tools-mcp). Thanks to the original authors and all contributors. This downstream is independently maintained and released, not an official distribution. See the [upstream documentation](https://coding-tools-mcp.github.io/), [LICENSE](LICENSE), and [NOTICE](NOTICE).
+Keep the AI clients you already use. Instead of configuring a coding assistant on every machine, connect compatible clients such as ChatGPT, Codex, Claude Code, Cursor or Gemini to one gateway. They can read authorized projects, edit code, run tests, inspect Git changes and resume previous development work across your computers and servers.
 
-<p align="center">
-  <img src="docs/images/mcp-federation.svg" alt="Multiple AI harnesses access local, peer and Linux server workspaces through a single MCP gateway" width="920">
-</p>
+**Use the AI you prefer. Develop on every device you own.**
 
-**One MCP endpoint · Multiple harnesses · Multiple devices · MCP aggregation & takeover · Persistent project context**
+This community-maintained downstream originates from [Coding Tools MCP by xyTom](https://github.com/xyTom/coding-tools-mcp) and builds on [mybolide's Rust/Tauri desktop version](https://github.com/mybolide/coding-tools-mcp). It is not an official distribution. Thanks to both upstream authors and all contributors; see [upstream documentation](https://coding-tools-mcp.github.io/docs/), [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-[Quick start](#get-started-in-five-minutes) · [MCP aggregation & takeover](#aggregate-all-external-mcps-behind-one-endpoint) · [Linux headless deployment](docs/linux-headless.md) · [Harness setup (Chinese)](docs/harness-connectors.md) · [Web AI connectors](docs/web-chat-connectors.md) · [Architecture](docs/project-context/architecture.md)
+[Quick start](#get-started-in-five-minutes) · [Multi-device development](#connect-once-develop-across-your-devices) · [MCP aggregation](#aggregate-all-external-mcps-behind-one-endpoint) · [Compare versions](#which-version-should-you-choose) · [Linux headless](docs/linux-headless.md) · [Client setup](docs/harness-connectors.md)
+
+## Why use it
+
+| The problem | How Coding Tools MCP helps |
+| --- | --- |
+| Your web or mobile AI can discuss code but cannot access your local repository or run tests | Compatible remote MCP clients can call real file, command, Git and test tools instead of relying on copied code and logs. |
+| Projects are scattered across Mac, Windows and Linux machines | One MCP connection reaches authorized workspaces on paired devices; operations run on the target device. |
+| Each AI client needs another copy of your GitHub, database or other MCP configuration | Configure external MCP servers centrally and reuse the same gateway across compatible clients. |
+| Too many MCP tools make discovery and context management difficult | Expose frequent tools directly and discover the rest on demand, with hybrid direct and lazy proxy modes. |
+| Long chats or model switches lose decisions and progress | Store checkpoints and evidence in the project, with searchable, on-demand context recovery. |
+| An AI claims a task is done, but you cannot tell what changed or whether tests ran | Inspect real Git diffs, quality-gate evidence, task acceptance and audit records. |
+| Sharing a local development page requires manual tunnel configuration | After approval, AI manages temporary HTTP previews through the existing public gateway, with automatic expiry. |
+
+## Understand the workflow in 30 seconds
+
+1. [Install the desktop app](https://github.com/lengsukq/coding-tools-mcp/releases/latest) and select a project in the first-run guide.
+2. Open **Connect AI Clients** and start MCP.
+3. Detect local clients, preview the addition and confirm. Configure public HTTPS only when needed for remote web clients.
+4. Ask the AI to call `workspace_list`, confirm your project and start developing.
+
+Local connections require no public tunnel. Advanced settings are collapsed by default. Existing configuration files for **Codex, Claude Code, Claude Desktop, Cursor, Gemini CLI, Antigravity and OpenCode** can be detected and incrementally updated after preview and confirmation, with automatic backup. Manual snippets are available when no config is detected.
+
+> This README describes the current main branch. Released installers may not yet include the latest onboarding and dynamic port features; check the corresponding [Release](https://github.com/lengsukq/coding-tools-mcp/releases).
+
+[Full setup](#get-started-in-five-minutes) · [ChatGPT configuration](#mcp-connector) · [Local client setup](docs/harness-connectors.md)
 
 ## Core capabilities
 
-| Feature | What it enables |
-| --- | --- |
-| **Guided setup and one-click connection** | Add a project, start MCP, detect local AI client configuration files, preview and add the connection, and verify from the AI conversation. Advanced settings are collapsed by default. |
-| **MCP-compatible harnesses** | Connect compatible clients such as Codex, Claude Code and Gemini using the native Rust `mcp-stdio` bridge or Streamable HTTP; web AI clients can use HTTPS MCP. |
-| **Multi-device federation** | Discover paired devices from one Global MCP endpoint and read, edit, run commands and test across macOS, Windows, Linux and network-connected cloud servers. |
-| **MCP aggregation & takeover** | Mount third-party Stdio, Streamable HTTP and Legacy SSE MCP servers behind one endpoint with mixed Direct (`{alias}__{tool}`) and 3-meta-tool Lazy Proxy modes, per-tool filtering, isolated secrets, 7-harness scanning, and backup-protected Aggregate & Replace. |
-| **Multiple workspaces and sessions** | Manage many projects through one connection, with independent workspace selection per MCP session and explicit `workspace_id` routing. |
-| **Agent execution framework** | Direct / Plan / Goal modes with goals, plans, tasks, execution evidence and human acceptance. |
-| **Persistent project memory** | Project-local History with state recovery, search and paginated reading; continue work across AI conversations and clients. |
-| **Engineering verification** | Files, patches, terminal, Git, Skills and Quality Gate share one runtime, with code review and execution records. |
-| **Native Computer Use** | Opt-in macOS screen observation, guarded pointer/keyboard input, peer forwarding, sensitive-action confirmation and emergency pause. |
-| **Linux headless** | Standalone x64 / ARM64 binary without GTK desktop dependencies, CLI, one-line installation, systemd and repository discovery. |
-| **Connectivity and governance** | OAuth, PKCE, DCR, Bearer, HMAC pairing, FRP / Cloudflare tunnels, tool auditing, health checks and a global Dashboard. |
-| **Temporary development previews** | After owner approval, AI chooses development HTTP ports behind the same HTTPS gateway. Up to five active mappings, ten minutes by default, with automatic expiry. |
+### One development environment, independent of your AI
+
+Coding Tools MCP does not ship a model, require moving your project into another IDE, or sell a separate AI coding subscription. **Your existing AI client handles reasoning; Coding Tools MCP organizes projects, tools, execution and development progress.**
+
+Compatible clients connect using the native Rust stdio bridge or Streamable HTTP; remote web clients can use HTTPS MCP where supported. Tool availability, usage limits and subscription quotas depend on the client. This project does not increase or bypass platform quotas.
 
 ## Connect once. Develop across your devices.
 
-Local harnesses can connect to `http://127.0.0.1:<port>/mcp` directly or use the native `mcp-stdio` bridge without Node.js or a public tunnel. Remote AI clients can use HTTPS MCP. Paired peers communicate over LAN or overlay networks such as EasyTier / Tailscale, so you do not have to configure a separate AI connection for every machine.
+<p align="center">
+  <img src="docs/images/mcp-federation.svg" alt="Multiple AI clients reach local, peer and Linux workspaces through one gateway" width="920">
+</p>
 
-### Everyday use: one main computer, your entire development environment
+A key distinction from a single-workspace MCP runtime: **one Global MCP endpoint routes to projects across different devices, without a separate MCP service per project.**
 
-Imagine you have a MacBook for daily work, an always-on Mac mini at home, a Windows test machine, and a Linux cloud server.
+Imagine using Codex on your MacBook with a Mac mini at home, a Windows test machine and a Linux server:
 
-Set up your preferred AI harness (such as Codex, Claude Code or Gemini CLI) once on your MacBook and connect it to Coding Tools MCP. On the other devices, simply run Coding Tools MCP (or Linux Headless), pair them and share the relevant projects. There is no need to install and configure a separate harness, model API key or MCP client on each execution device.
-
-| Device | Everyday role |
+| Device | What AI can do through one gateway |
 | --- | --- |
-| MacBook · main computer | Run your harness and issue development instructions |
-| Mac mini · home development machine | Edit projects and build macOS / iOS apps |
-| Windows · test machine | Build Windows apps and run platform-specific tests |
-| Linux · cloud server | Develop backend services, inspect logs and maintain services |
+| MacBook | Develop everyday projects and inspect changes |
+| Mac mini | Edit authorized projects and build macOS / iOS apps |
+| Windows | Run Windows builds and platform-specific tests |
+| Linux | Work on authorized backend projects, run tests and inspect workspace logs |
 
-In a single AI conversation, you can ask: “Update the project on my Mac mini, run the tests on Windows, then inspect the service logs on my Linux server.” The AI selects each target workspace through MCP, and file and command operations execute on the target device.
+In one conversation, ask the AI to update a project on the Mac mini, run Windows tests, and inspect the backend project on Linux. Requests can explicitly identify the workspace and device; actual file and command operations happen on the target machine. No repository copy or duplicate AI harness installation is necessary on each execution device.
 
-**Configure your harness once. Pair new devices as needed. Change models or harnesses without reconfiguring every execution device.** Multiple compatible clients can also connect to the same gateway with independent workspace context.
+Linux supports standalone x64 / ARM64 headless binaries, repository discovery, systemd and one-line installation, without a desktop environment. [Linux deployment guide](docs/linux-headless.md)
 
-> Clients must support the relevant MCP transport and authentication. Target devices must be online and share authorized workspaces. Only calls through MCP are routed remotely; a harness's built-in shell and editor do not automatically become remote tools. Compatibility can vary by client.
+> Cross-device access requires online, paired devices and authorized workspaces, connected via LAN or a trusted overlay network. Only MCP tool calls are routed remotely; built-in client shells and editors are not automatically redirected.
 
 ## Aggregate all external MCPs behind one endpoint
 
-Stop maintaining duplicate `mcpServers` blocks across Codex, Claude Code, Cursor, Claude Desktop, Gemini CLI, OpenCode and web AI connectors. Mount your external MCP servers once inside the built-in **Upstream MCP Aggregation Hub**, and every client connected to Coding Tools MCP can use them through a single endpoint.
-
 <p align="center">
-  <img src="docs/images/mcp-aggregation.svg" alt="Single Coding Tools MCP gateway aggregating Stdio, Streamable HTTP and Legacy SSE upstream MCP servers" width="920">
+  <img src="docs/images/mcp-aggregation.svg" alt="Unified gateway aggregates Stdio, Streamable HTTP and Legacy SSE MCP servers" width="920">
 </p>
 
-- **All three transports**: Native support for **Stdio** (`npx` / `uvx` / local binaries with global `PATH` merge and idle cleanup), **Streamable HTTP** (session tracking and HTTP 404 auto-rehandshake), and **Legacy SSE**, with isolated per-server pools so one slow upstream never blocks built-in or sibling tools.
-- **Hybrid Direct + Lazy Proxy with pinned hot tools**:
-  - **Direct mode (`direct`)**: Exposes tools directly with normalized `{alias}__{tool}` names (automatically deduplicating redundant prefixes like `lightisle__get_health`, ≤64 chars, cross-model safe) for one-step calls;
-  - **Lazy Proxy mode (`proxy`)**: Exposes a lightweight per-server facade `{alias}__mcp(action=search|call)` by default alongside global `mcp_upstream_list/tools/call` (with dynamic mounted-server summaries), and lets you **pin hot tools directly** while keeping remaining tools lazily callable—giving native-lazy hosts like Antigravity immediate discoverability without blowing up web-client context;
-  - **Live `tools/list_changed` notifications & configurable threshold**: Streams real-time `notifications/tools/list_changed` over Streamable HTTP `GET /mcp` SSE and `mcp-stdio`, with a configurable direct-tools warning threshold (`0` to disable).
-- **Security and observability**: Per-tool disable toggles, isolated credential storage in `SecretStore` (env secrets, headers and bearer tokens are never echoed back), self-loop blocking, and unified Tool Audit attribution (`upstream:<alias>`).
+**Configure your MCP servers once and reuse them across AI clients.** Stop duplicating configuration, environment variables and credentials for each client.
 
-### Aggregate & Replace: one-click takeover for 7 local harnesses
+- **Three common transports:** Stdio (npx, uvx and local binaries), Streamable HTTP and Legacy SSE.
+- **Hybrid direct and lazy proxy:** Expose frequent tools directly while searching and calling other tools through a per-server facade. Pin frequently used tools even in proxy mode to reduce context overhead.
+- **Central management:** Start, stop, test, filter individual tools, isolate credentials and audit calls; upstream connections are independent and support tool-list change notifications.
 
-In **Settings → Advanced Settings → MCP Aggregation Hub → Import Existing MCPs** (or via CLI), scan local client configs and optionally enable **Aggregate & Replace**. Ordinary one-click connection adds Coding Tools MCP without replacing other services; aggregation and takeover remain separate, optional operations:
+### Aggregate & Replace: migrate existing configurations
 
 <p align="center">
-  <img src="docs/images/mcp-takeover-flow.svg" alt="Scan 7 local harnesses, preview diffs, back up original files, rewrite losslessly to one Coding Tools MCP entry, and restore with one click" width="920">
+  <img src="docs/images/mcp-takeover-flow.svg" alt="Scan client configurations, preview changes, back up and restore" width="920">
 </p>
 
-| Supported harnesses for scan & takeover | Config format | Default takeover mode (`auto`, switchable to `http` / `stdio`) |
-| --- | --- | --- |
-| **Codex** | `~/.codex/config.toml` (lossless section rewrite keeping comments) | Local HTTP when local no-auth is enabled, else `mcp-stdio` |
-| **Cursor** / **Claude Code** / **OpenCode** | Respective JSON configs (`mcpServers` / `mcp`) | Local HTTP when local no-auth is enabled, else `mcp-stdio` |
-| **Claude Desktop** / **Antigravity** / **Gemini CLI** | Respective JSON `mcpServers` configs | Native `mcp-stdio` bridge |
-
-- **Transparent diff preview & lossless edits**: Shows per-file removals, exact injected snippets and auth preflight warnings before writing; removes only the selected imported entries while preserving unrelated settings and unchecked MCPs, and skips duplicate injection if a Coding Tools MCP entry already exists.
-- **Automatic full-file backup & 1-click restore**: Saves exact original bytes to `data/harness-backups/` (retaining up to 40 backups) so any file can be restored with one click in the UI or via CLI.
-
-```bash
-# Scan 7 local harnesses; add --yes to import and --replace to back up & rewrite to one unified entry
-coding-tools-mcp upstream import --scan --yes --replace --connect-mode auto
-
-# List takeover backups and restore any original client config anytime
-coding-tools-mcp upstream backups
-coding-tools-mcp upstream restore <BACKUP_ID>
-
-# Manage upstream MCP servers on Linux headless servers or scripts
-coding-tools-mcp upstream add github --http https://api.githubcopilot.com/mcp/ --bearer "$TOKEN" --mode proxy
-coding-tools-mcp upstream list
-```
+Ordinary one-click connection only adds Coding Tools MCP. To consolidate existing external servers, choose Import Existing MCPs and opt into Aggregate & Replace: preview diffs, replace only selected entries, and back up original files for restoration. It supports the seven local clients listed above. See the [Harness setup guide](docs/harness-connectors.md) for CLI and detailed configuration.
 
 ## From intent to delivery, across conversations
 
 <p align="center">
-  <img src="docs/images/mcp-workflow.svg" alt="Workspace selection, goal and planning, execution, verification and history workflow" width="920">
+  <img src="docs/images/mcp-workflow.svg" alt="Goal planning, execution, verification and history workflow" width="920">
 </p>
 
-- **Direct** for small tasks, **Plan** for structured work, and **Goal** for long-running, acceptance-driven development.
-- Use the Execution Ledger, Quality Gate, Git Diff / Review and tool audits to check results rather than relying on an AI completion claim.
-- Save progress and decisions in project-local History; restore context on demand in the next conversation.
+- **Match the workflow to the task:** Direct, Plan and Goal modes let small changes stay simple while larger work can use structured plans and acceptance criteria.
+- **Verify delivery:** Inspect actual file changes, Git diffs, Quality Gate evidence and human acceptance instead of trusting a completion claim.
+- **Interact with the real device:** On macOS, separately authorized native Computer Use enables screen observation and guarded mouse/keyboard input for GUI verification, with audits and emergency pause.
+- **Keep progress with the project:** Project-local History stores checkpoints, decisions and next steps for recovery in a new chat or model. History requires actual AI tool calls; it does not record chats in the background.
 
-The runtime is independent of the upper-level model and harness. Reasoning and task orchestration remain the responsibility of the connected AI client; this project does not provide its own model inference or autonomous distributed multi-agent scheduler.
+## From code to a shareable preview
 
-## Understand the workflow in 30 seconds
+When AI starts a local development server, it can use `port_tunnel` to create a temporary HTTPS preview without another tunnel process or manually entering individual ports. After explicit approval, AI chooses development ports, closes old mappings and creates fresh ones.
 
-1. Install the desktop app and follow the first-run guide to select a project (or use the Linux headless service on a server).
-2. Open **Connect AI Clients** in the sidebar and start MCP.
-3. Detect local clients, preview the configuration, and confirm the addition; manual snippets are available if no config is detected. Only remote web clients need public HTTPS access.
-4. Verify with `workspace_list` in the AI conversation, select the project, and start developing. For cross-device use, pair devices and share projects in **Device Management**.
+Each gateway allows **five active mappings**, **ten minutes by default**, with an owner-configured maximum of 24 hours and automatic expiry. Paired devices require independent approval; common sensitive-port restrictions and capability links remain in place. Anyone holding a link can access its service, so use trusted development environments only. See the [port preview guide](docs/port-tunnel.md) for SPA/HMR limitations.
 
-Daily development defaults to trusted commands (`trusted`) and native execution on the target device within the workspace policy. The project page offers a copyable project prompt, an Open Local Terminal action and code changes. Advanced command, PATH and tool profile settings are available on demand.
+## Which version should you choose?
 
-[Full setup](#get-started-in-five-minutes) · [ChatGPT configuration](#mcp-connector) · [Linux deployment](docs/linux-headless.md) · [Detailed capabilities and architecture](docs/project-context.md)
+The three projects share an open-source lineage but focus on different problems, rather than forming a simple upgrade sequence.
+
+| Version | Best for | Strengths | Trade-offs |
+| --- | --- | --- | --- |
+| [xyTom original](https://github.com/xyTom/coding-tools-mcp/tree/9f37c8313344d7a3e4486dacbd36bb0c3a59b48d) | Single repositories, CLI, containers and embedding | Python MCP core, single-workspace boundary, safe mode by default, public compliance and workload evaluations, Docker/cloud sandbox options | Focuses on execution infrastructure rather than cross-device desktop management. |
+| [mybolide desktop](https://github.com/mybolide/coding-tools-mcp/tree/a90e49ab27a9778773a5f4fa386035507c910548) | Graphical project management, remote access and project history | Rust/Tauri desktop, multi-workspace management, project history, FRP/Cloudflare, ChatGPT MCP and GPT Actions | Public documentation centers connections and public addresses on individual workspaces. |
+| **[lengsukq downstream](https://github.com/lengsukq/coding-tools-mcp)** | Daily development across computers, projects and AI clients | Unified workspace routing, device federation, Linux Headless, MCP aggregation and migration, dynamic previews, progressive onboarding | Broader feature set entails greater cross-platform and permission-management complexity; no GPT Actions gateway or host-wide AI terminal grant today. |
+
+Comparison based on upstream README files and source trees inspected on December 9, 2026 (links pin the reviewed commits), plus the current downstream source. No shared performance, resource-use or security benchmark has been run; this is not a claim that any branch is universally better. The original project's execution-boundary and evaluation work and mybolide's desktop and history foundations remain valuable contributions.
 
 ## Get started in five minutes
 
@@ -271,15 +266,6 @@ If ChatGPT still shows an old tool list, disconnect and reconnect the plugin or 
 | OAuth authorization fails | Confirm that the Client ID, Client Secret, and authorization password come from the same workspace, and check the OAuth metadata results |
 | New tools are missing | Disconnect and reconnect the plugin, then start a new conversation |
 | A tool call fails | Open **Logs** and **Health checks** in the desktop app and confirm that the request reached the MCP service |
-
-## Why use it
-
-- **Built for real development**: files, commands, Git, tests, and retained processes live in one Workspace.
-- **Cross-conversation continuity**: a new conversation starts from bounded current state and can search/read exact older archives only when they are needed.
-- **Auditable progress**: structured checkpoints preserve decisions, changed files, test results, remaining issues, and next steps inside the project.
-- **Multiple workspaces**: one Global MCP connection manages multiple local projects, while each Chat Session selects its own Workspace. There is no need to configure a separate MCP and public endpoint per project.
-- **Direct ChatGPT connectivity**: Streamable HTTP, OAuth, Bearer tokens, FRP, and Cloudflare are built in.
-- **A focused default tool surface**: stable core tools are available by default; advanced Harness capabilities are opt-in.
 
 ## Let the project remember every conversation
 

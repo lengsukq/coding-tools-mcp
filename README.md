@@ -5,7 +5,7 @@
 <h1 align="center">Coding Tools MCP</h1>
 
 <p align="center">
-  一次连接，让任意兼容 MCP 的 AI Harness 开发你的多台设备，并统一聚合所有外部 MCP。
+  一个 MCP，连接你的 AI、所有设备、所有项目和开发工具。
 </p>
 
 <p align="center">
@@ -20,125 +20,122 @@
   <a href="README.md">中文</a> · <a href="README.en.md">English</a> · <a href="https://github.com/lengsukq/coding-tools-mcp/releases/latest">下载最新版</a>
 </p>
 
-Coding Tools MCP 是一个 **本地优先、跨设备、与模型及 Agent Harness 解耦的 AI 开发运行时**。连接一次 MCP，即可让兼容的 AI 客户端访问本机、其他电脑和云服务器上的授权工作区，并持续完成真实软件工程任务。
+Coding Tools MCP 是面向开发者的 **跨设备 AI 开发工作台与统一 MCP 网关**。
 
-**项目来源与致谢**：本项目是社区维护的 downstream runtime，源自 [Coding Tools MCP 原项目（xyTom）](https://github.com/xyTom/coding-tools-mcp)，并基于 [mybolide 的 Rust/Tauri 桌面端版本](https://github.com/mybolide/coding-tools-mcp) 继续开发。感谢原作者及所有贡献者的开源工作。本版本独立维护与发布，并非官方发行版；原项目文档请见 [Coding Tools MCP 官方文档](https://coding-tools-mcp.github.io/)，许可与归属见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
+你不需要换掉正在使用的 AI，也不需要为每台电脑重新配置一套开发助手。把 ChatGPT、Codex、Claude Code、Cursor、Gemini 等兼容 MCP 的客户端连接到同一个入口，就能让 AI 在你授权的电脑和服务器上读取项目、修改代码、运行测试、查看 Git，并继续上一次开发任务。
 
-<p align="center">
-  <img src="docs/images/mcp-federation.svg" alt="多个 AI Harness 通过统一 MCP 网关访问本机、远程电脑与 Linux 服务器" width="920">
-</p>
+**用你喜欢的 AI，开发你所有设备上的项目。**
 
-**一个 MCP 入口 · 多个 Harness · 多台设备 · 外部 MCP 聚合与接管 · 持久化项目上下文**
+本项目源自 [xyTom 的 Coding Tools MCP](https://github.com/xyTom/coding-tools-mcp)，基于 [mybolide 的 Rust/Tauri 桌面版](https://github.com/mybolide/coding-tools-mcp) 继续开发，是社区维护的下游版本，非官方发行版。感谢两位上游作者及所有贡献者；参见 [上游文档](https://coding-tools-mcp.github.io/docs/)、[LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
 
-[快速开始](#五分钟开始使用) · [MCP 聚合与一键接管](#一个入口聚合所有外部-mcp支持一键接管) · [Linux 无头部署](docs/linux-headless.md) · [Harness 接入指南](docs/harness-connectors.md) · [网页 AI 接入指南](docs/web-chat-connectors.md) · [架构文档](docs/project-context/architecture.md)
+[快速开始](#五分钟开始使用) · [多设备开发](#一次连接开发所有设备上的项目) · [MCP 聚合](#一个入口聚合所有外部-mcp支持一键接管) · [版本对比](#不同版本怎么选) · [Linux 无头部署](docs/linux-headless.md) · [接入指南](docs/harness-connectors.md)
+
+## 为什么需要它
+
+| 你遇到的问题 | Coding Tools MCP 如何解决 |
+| --- | --- |
+| 在网页或手机上和 AI 聊代码，AI 却看不到本机仓库、不能运行测试 | 让支持远程 MCP 的 AI 客户端调用真实文件、命令、Git 和测试工具，不再手动复制代码与日志。 |
+| Mac、Windows、Linux 项目分散，来回 SSH、切换桌面或重新配置 AI | 一个 MCP 连接访问已配对设备上的多个授权工作区，操作在目标设备执行。 |
+| 换一个 AI 客户端就要重装或重新配置 GitHub、数据库等 MCP | 外部 MCP 集中配置、统一管理，所有兼容客户端复用同一入口。 |
+| MCP 装得越多，工具列表越长，AI 选工具越来越困难 | 高频工具直接调用，低频工具按需检索；两种方式可以混合使用，减少无关工具占用上下文。 |
+| 对话过长或换模型后，AI 忘记已完成事项和下一步 | 将进度、决策和验证证据保存到项目，按需恢复和搜索，而不是依赖某个聊天平台的历史。 |
+| AI 说“改好了”，但不知道改了什么、测试是否通过 | 通过 Git Diff、任务验收、Quality Gate 和调用记录检查实际成果。 |
+| 想让网页 AI 或同事临时访问本地开发页面，每次都要手工配置穿透 | 授权后由 AI 自主管理临时 HTTP 预览，复用公网入口，自动到期回收。 |
+
+## 30 秒看懂怎么用
+
+1. [下载安装桌面应用](https://github.com/lengsukq/coding-tools-mcp/releases/latest)，跟随首次启动引导选择项目目录。
+2. 打开左侧「连接 AI 客户端」，启动 MCP 服务。
+3. 点击「检测本机客户端」，预览并确认配置。网页 AI 则按需设置 HTTPS 公网入口。
+4. 在 AI 对话中发送「请调用 workspace_list，列出我的项目」，确认后开始开发。
+
+本机连接无需公网隧道；高级配置默认折叠。支持检测 **Codex、Claude Code、Claude Desktop、Cursor、Gemini CLI、Antigravity、OpenCode** 的现有配置文件，预览后增量添加连接并自动备份。未检测到配置时可以手动生成配置片段。
+
+> 本文介绍 main 分支当前能力；已发布的安装包可能暂未包含最新的接入向导和动态端口功能，请以对应 [Release](https://github.com/lengsukq/coding-tools-mcp/releases) 为准。
+
+[完整安装步骤](#五分钟开始使用) · [ChatGPT 配置](#mcp-connector) · [本机客户端接入](docs/harness-connectors.md)
 
 ## 核心能力
 
-| 功能 | 你能做什么 |
-| --- | --- |
-| **新手引导与一键接入** | 添加项目、启动 MCP、检测本机 AI 客户端、预览并添加连接配置，最后在 AI 对话中验证。高级配置默认折叠。 |
-| **任意兼容 MCP 的 Harness** | 通过原生 Rust `mcp-stdio` 或 Streamable HTTP 接入 Codex、Claude Code、Gemini 等兼容客户端；网页 AI 可走 HTTPS MCP。 |
-| **跨设备联邦** | 一个 Global MCP 入口发现配对设备，跨 macOS、Windows、Linux 和已组网的云服务器读取代码、修改文件、运行命令及测试。 |
-| **MCP 聚合与一键接管** | 统一挂载第三方 Stdio / Streamable HTTP / Legacy SSE MCP；支持直出（`{alias}__{tool}`）与 3 元工具懒加载代理混排、单工具过滤、凭据隔离存储、7 类客户端扫描及带自动备份还原的「聚合并替换」。 |
-| **多工作区与多会话** | 一次连接管理多个项目；每个 MCP Session 独立选择 Workspace，也可通过 `workspace_id` 显式指定目标。 |
-| **Agent 执行框架** | Direct / Plan / Goal 三种模式，统一管理目标、计划、任务、执行证据与人工验收。 |
-| **持久化项目记忆** | History 保存在项目目录，支持摘要恢复、历史搜索及分页读取；切换 AI 客户端也能继续开发。 |
-| **真实工程验证** | 文件、Patch、Terminal、Git、Skills 与 Quality Gate 共用工具内核，支持代码审查与执行记录。 |
-| **原生 Computer Use** | macOS 按需屏幕观察、受控键鼠输入、跨设备转发、高风险操作确认和紧急暂停。 |
-| **Linux Headless** | 无 GTK 桌面依赖的 x64 / ARM64 独立二进制，支持 CLI、一键安装、systemd 常驻和仓库自动发现。 |
-| **连接与安全治理** | OAuth、PKCE、DCR、Bearer、HMAC 配对，FRP / Cloudflare 隧道，以及工具审计、健康检查与全局 Dashboard。 |
-| **临时开发预览** | 授权一次后由 AI 自主选择 HTTP 开发端口，复用统一 HTTPS 公网入口，同时最多 5 条映射，默认 10 分钟，到期自动回收。 |
+### 一套开发环境，不绑定某个 AI
+
+Coding Tools MCP 不内置模型、不要求将项目迁移到某个 IDE，也不是另一个需要单独购买模型额度的 AI 编程客户端。**推理由你现有的 AI 客户端负责，项目、工具、执行环境和开发进度由 Coding Tools MCP 统一组织。**
+
+兼容客户端可通过原生 Rust stdio 桥接或 Streamable HTTP 接入；支持远程 MCP 的网页客户端可使用 HTTPS。具体可用工具、调用限制和订阅额度取决于客户端，项目不会增加或绕过平台额度。
 
 ## 一次连接，开发所有设备上的项目
 
-本地 Harness 可以直接连接 `http://127.0.0.1:<port>/mcp`，或通过原生 `mcp-stdio` 桥接，无需 Node.js 或公网隧道。远程 AI 客户端可使用 HTTPS MCP。配对设备通过局域网或 EasyTier / Tailscale 等组网连接，不需要为每台设备单独配置 AI 客户端。
+<p align="center">
+  <img src="docs/images/mcp-federation.svg" alt="多个 AI 客户端通过统一入口访问本机、远程电脑与 Linux 服务器" width="920">
+</p>
 
-### 日常使用场景：一台主力电脑，整个开发环境
+这是与传统单工作区 MCP 的核心区别：**一个 Global MCP 入口，可以路由到不同设备、不同项目，而不必为每个项目暴露一个独立 MCP 服务。**
 
-假设你有一台日常办公的 MacBook、一台家里常驻的 Mac mini、一台 Windows 测试机，以及一台 Linux 云服务器。
+假设你在 MacBook 上使用 Codex，家里有一台 Mac mini，还有 Windows 测试机和 Linux 云服务器：
 
-你只需要在 MacBook 上配置一次自己喜欢的 AI Harness（例如 Codex、Claude Code 或 Gemini CLI），连接 Coding Tools MCP。其他设备只需运行 Coding Tools MCP（Linux 可使用 Headless 模式）、完成配对并共享项目，无需重复安装和配置 Harness、模型 API Key 或 MCP 客户端。
-
-| 设备 | 日常用途 |
+| 设备 | AI 可以通过统一入口做什么 |
 | --- | --- |
-| MacBook · 主力机 | 运行 Harness，统一发出开发指令 |
-| Mac mini · 家庭开发机 | 修改项目、构建 macOS / iOS 应用 |
-| Windows · 测试机 | 编译 Windows 应用、运行平台测试 |
-| Linux · 云服务器 | 开发后端、查看日志、维护服务 |
+| MacBook | 开发日常项目、检查代码变更 |
+| Mac mini | 修改授权项目，构建 macOS / iOS 应用 |
+| Windows | 执行 Windows 平台构建及测试 |
+| Linux | 管理授权的后端项目、运行测试、查看工作区日志 |
 
-在同一个 AI 对话中，你可以说：“先修改 Mac mini 上的项目，再去 Windows 上运行测试，最后检查 Linux 服务器上的服务日志。” AI 通过 MCP 选择对应设备的 Workspace，文件和命令操作在目标设备上执行。
+你可以在同一个 AI 对话中说：“先修改 Mac mini 上的项目，再去 Windows 运行测试，最后检查 Linux 上的后端项目。”
 
-**只配置一次 Harness，新增设备只需配对。换模型或换 Harness，也无需重新配置每一台执行设备。** 多个兼容客户端也可连接同一网关，各自保持工作区上下文。
+每个请求都可以显式指定工作区和设备，真实文件与命令在目标设备执行。无需复制整个仓库，也无需在每台执行设备单独安装同一个 AI Harness。
 
-> 前提：客户端支持相应 MCP 传输和认证方式，设备在线且已授权共享 Workspace。只有经由 MCP 的工具调用才会路由到目标设备；Harness 自带的 Shell、编辑器等工具不会自动变成远程工具。不同客户端的实际兼容性可能有所差异。
+Linux 支持独立的 x64 / ARM64 无头二进制、仓库自动发现、systemd 常驻和一键安装，服务器不需要桌面环境。[Linux 部署指南](docs/linux-headless.md)
+
+> 跨设备开发要求设备在线、完成配对并授权工作区，可通过局域网或可信 overlay 网络连接。只有经 MCP 调用的工具会远程路由；客户端自带 Shell 和编辑器不会自动接管为远程工具。
 
 ## 一个入口，聚合所有外部 MCP（支持一键接管）
 
-不想在 Codex、Claude Code、Cursor、Claude Desktop、Gemini CLI、OpenCode 或网页 AI 里反复维护同一套 `mcpServers`？通过内置的 **MCP 聚合中心（Upstream MCP Hub）**，只需将第三方 MCP 统一挂载到 Coding Tools MCP，所有上层客户端连这一个入口即可调用全部工具。
-
 <p align="center">
-  <img src="docs/images/mcp-aggregation.svg" alt="一个 Coding Tools MCP 网关统一聚合 Stdio、Streamable HTTP 与 Legacy SSE 外部 MCP" width="920">
+  <img src="docs/images/mcp-aggregation.svg" alt="统一网关聚合 Stdio、Streamable HTTP 与 Legacy SSE 外部 MCP" width="920">
 </p>
 
-- **全协议接入**：原生支持 **Stdio**（`npx` / `uvx` / 本地可执行文件，带全局 `PATH` 合并与空闲进程回收）、**Streamable HTTP**（自动维护 Session 与 404 重握手）及 **Legacy SSE**，每个上游独立连接池，单点故障互不阻塞。
-- **直出 + 代理混排与高频置顶**：
-  - **直出模式（`direct`）**：上游工具自动带 `{alias}__{tool}` 前缀（自带同名前缀时自动去重，如 `lightisle__get_health`）并归一化为跨模型安全的 ≤64 字符名称，高频工具一步调用；
-  - **懒加载代理模式（`proxy`）**：默认为每个代理上游暴露 1 个专属门面 `{alias}__mcp(action=search|call)`，并同步提供动态注入上游清单的 `mcp_upstream_list/tools/call` 元工具；支持在代理模式下将少量高频工具**置顶直出**，其余工具按需检索调用，兼顾 Antigravity 等原生 Lazy 宿主的可发现性与网页端上下文配额；
-  - **实时变更通知与可调阈值**：支持 Streamable HTTP `GET /mcp` SSE 与 `mcp-stdio` 桥接自动推送 `notifications/tools/list_changed`，直出告警阈值可按客户端场景自由配置（填 `0` 可关闭）。
-- **安全与可观测**：支持单工具细粒度禁用、敏感环境变量 / Header / Bearer Token 隔离写入 `SecretStore`（永不回显明文）、防自环拦截，以及统一写入工具审计（标注 `upstream:<alias>`）。
+**配置一次 MCP，多个 AI 客户端都能使用。** 不再为每个客户端维护重复的 MCP 配置、环境变量和访问凭据。
 
-### 聚合并替换：一键接管 7 类本地 Harness 配置
+- **兼容三种主流传输**：Stdio（npx、uvx、本地二进制）、Streamable HTTP、Legacy SSE。
+- **直出与懒加载混合**：常用工具直接出现在工具列表，低频工具通过专属代理入口按需搜索和调用；也可以在代理模式中置顶常用工具，减少上下文负担。
+- **集中治理**：统一启停、测试、单工具过滤、凭据隔离和调用审计；各上游连接独立，并支持工具列表变更通知。
 
-在桌面端 **应用设置 → 展开高级设置 → MCP 聚合中心 → 导入已有 MCP**（或命令行）扫描本机已有 MCP 配置时，可勾选 **「聚合并替换原客户端配置」**，安全完成迁移与收口。普通的一键接入只新增 Coding Tools MCP，不替换其他服务；聚合接管是独立的可选操作。
+### 聚合并替换：已有配置也能迁移
 
 <p align="center">
-  <img src="docs/images/mcp-takeover-flow.svg" alt="扫描 7 类本地客户端、预览 Diff、自动备份并无损重写为统一 MCP 入口，支持一键还原" width="920">
+  <img src="docs/images/mcp-takeover-flow.svg" alt="扫描客户端配置、预览修改、备份与还原" width="920">
 </p>
 
-| 已支持扫描与接管的 Harness | 配置文件格式 | 默认接管方式（`auto`，可切换 `http` / `stdio`） |
-| --- | --- | --- |
-| **Codex** | `~/.codex/config.toml`（逐段无损改写，保留用户注释） | 本机免鉴权时优先 HTTP，否则自动降级 `mcp-stdio` |
-| **Cursor** / **Claude Code** / **OpenCode** | 各自 JSON 配置（自动适配 `mcpServers` / `mcp`） | 本机免鉴权时优先 HTTP，否则自动降级 `mcp-stdio` |
-| **Claude Desktop** / **Antigravity** / **Gemini CLI** | 各自 JSON `mcpServers` 配置 | 优先原生 `mcp-stdio` 桥接 |
-
-- **透明预览与无损改写**：执行前展示逐文件 Diff 与精确配置片段；仅移除本次勾选导入的条目，完整保留同文件中的其他设置与未勾选 MCP；若原配置已指向本机 Coding Tools MCP 自动去重。
-- **自动全量备份与一键还原**：写入前自动保存原文件完整字节至 `data/harness-backups/`（最多保留 40 份），桌面端底部卡片或 CLI 均可随时一键还原。
-
-```bash
-# 扫描本机 7 类客户端配置；加 --yes 导入，加 --replace 自动备份并接管为统一入口
-coding-tools-mcp upstream import --scan --yes --replace --connect-mode auto
-
-# 查看接管备份并随时一键还原指定配置文件
-coding-tools-mcp upstream backups
-coding-tools-mcp upstream restore <BACKUP_ID>
-
-# Linux 无头服务器或脚本化管理单个上游服务
-coding-tools-mcp upstream add github --http https://api.githubcopilot.com/mcp/ --bearer "$TOKEN" --mode proxy
-coding-tools-mcp upstream list
-```
+普通一键接入只新增 Coding Tools MCP。若希望进一步把现有外部 MCP 收口，在聚合中心选择「导入已有 MCP → 聚合并替换原客户端配置」：预览 Diff 后只替换选中的条目，自动保存原文件，随时还原。支持上述七类本机客户端；CLI 和详细配置见 [Harness 接入指南](docs/harness-connectors.md)。
 
 ## 从需求到交付，跨会话持续开发
 
 <p align="center">
-  <img src="docs/images/mcp-workflow.svg" alt="工作区选择、目标规划、工具执行、质量验证和历史归档工作流" width="920">
+  <img src="docs/images/mcp-workflow.svg" alt="目标规划、执行、质量验证和历史归档工作流" width="920">
 </p>
 
-- **Direct**：快速修改、小型任务；**Plan**：先规划再执行；**Goal**：目标驱动、验收约束与长期开发。
-- 使用 Execution Ledger、Quality Gate、Git Diff / Review 和工具审计检查结果，而不只是相信 AI 的完成声明。
-- 使用项目内 History 保存进度和决策，下一次对话按需恢复上下文。
+- **小修改直接做，大任务先规划**：Direct / Plan / Goal 按复杂度选择，不强制所有开发任务走重型流程。
+- **交付可验证**：真实的文件变更、Git Diff、Quality Gate 执行证据与人工验收，避免把 AI 的完成声明当成实际结果。
+- **真实设备交互**：在 macOS 上可按需授权原生 Computer Use，让 AI 观察屏幕、操作鼠标和键盘，辅助图形界面验证；保留操作审计和紧急暂停。
+- **进度跟着项目走**：项目内 History 保存检查点、决策和下一步，换模型或新建对话也可恢复；只有 AI 实际调用历史工具时才会保存，不会在后台录制聊天。
 
-项目运行环境与上层模型、Harness 分离；任务推理和调度仍由接入的 AI 客户端负责。本项目不提供独立模型推理或自动分布式多 Agent 调度。
+## 从代码到可访问的预览
 
-## 30 秒看懂怎么用
+AI 启动本地开发服务后，可以使用 `port_tunnel` 创建临时 HTTPS 预览链接，不需要再启动额外的穿透进程或逐个填写端口。一次明确授权后，AI 可自行选择开发端口，关闭旧映射并创建新映射。
 
-1. 安装桌面端，跟随首次启动引导选择项目目录（服务器可使用 Linux 无头服务）。
-2. 打开左侧「连接 AI 客户端」，启动 MCP 服务。
-3. 本机点击「检测本机客户端」，预览并确认新增 MCP 配置；未检测到时可生成手动配置。网页 AI 才需要配置公网 HTTPS 连接。
-4. 在 AI 对话中调用 `workspace_list` 验证，选择项目后开始开发。跨设备使用时在「设备管理」中配对并共享项目。
+同一入口最多 **5 条活动映射**，默认 **10 分钟**，有效期上限可配置至 24 小时；到期自动关闭。配对设备需单独授权，保留常见敏感端口保护和访问凭证。链接持有者可访问服务，只用于可信开发环境，具体 SPA/HMR 限制见 [端口穿透指南](docs/port-tunnel.md)。
 
-日常开发默认使用可信命令（`trusted`）和目标设备原生进程，保留工作区权限边界。项目页提供「复制项目提示词」「打开本机终端」与代码变更入口；高级权限、PATH、工具档位等按需展开。
+## 不同版本怎么选
 
-[完整安装步骤](#五分钟开始使用) · [ChatGPT 配置](#mcp-connector) · [Linux 服务器部署](docs/linux-headless.md) · [详细功能与技术架构](docs/project-context.md)
+三者有共同的开源基础，但解决问题的侧重点不同，并非简单的版本升级关系。
+
+| 版本 | 最适合 | 主要优势 | 取舍 |
+| --- | --- | --- | --- |
+| [xyTom 原版](https://github.com/xyTom/coding-tools-mcp/tree/9f37c8313344d7a3e4486dacbd36bb0c3a59b48d) | 单仓库、CLI、容器化或嵌入式运行 | Python MCP 核心、单工作区边界、默认 safe 权限、公开合规与真实任务评测、Docker/云沙箱方案 | 更聚焦执行内核，不以跨设备桌面管理为主要目标。 |
+| [mybolide 桌面版](https://github.com/mybolide/coding-tools-mcp/tree/a90e49ab27a9778773a5f4fa386035507c910548) | 希望用图形界面管理项目、远程接入及历史进度 | Rust/Tauri 桌面端、多工作区管理、项目历史、FRP/Cloudflare、ChatGPT MCP 和 GPT Actions | 公开文档中的连接与公网地址以工作区为中心。 |
+| **[lengsukq 本项目](https://github.com/lengsukq/coding-tools-mcp)** | 多电脑、多项目、多 AI 客户端的日常开发 | 单入口多工作区路由、跨设备联邦、Linux Headless、外部 MCP 聚合与迁移、动态端口预览、渐进式接入引导 | 功能更多，跨平台维护与授权管理更复杂；尚不提供 GPT Actions 网关或整机 AI 终端授权。 |
+
+对比依据为 2026-12-09 查阅的两份上游 main 源码目录与 README（链接固定到所查阅提交），以及本项目当前源码。未进行统一性能、资源占用或安全基准测试，不宣称任何分支全面优于其他分支。原版的执行边界及评测工程、mybolide 的桌面化与项目历史都是值得保留和尊重的基础。
 
 ## 五分钟开始使用
 
@@ -273,15 +270,6 @@ git_status
 | OAuth 授权失败 | Client ID、Client Secret 和授权口令是否来自同一个工作区；OAuth 元数据检查是否通过 |
 | 看不到新增工具 | 断开并重新连接插件，然后创建一个新对话 |
 | 工具调用失败 | 打开桌面端“日志”和“健康检查”，确认请求是否到达 MCP 服务 |
-
-## 为什么需要它
-
-- **面向真实开发**：文件、命令、Git、测试和长时间运行的进程都在同一个 Workspace 中。
-- **跨会话持续开发**：新对话先获得有界的当前状态，需要精确旧上下文时按关键词定位并读取原始档案，无需反复向 AI 解释项目背景和当前进度。
-- **进度可追溯**：每轮任务完成后可保存结构化检查点，决策、修改、测试结果和下一步都留在项目目录中。
-- **多工作区管理**：一个 Global MCP 连接管理多个本地项目，Chat Session 分别选择自己的 Workspace，不需要为每个项目重复配置 MCP 和公网入口。
-- **连接 ChatGPT 更直接**：内置 Streamable HTTP、OAuth、Bearer Token、FRP 和 Cloudflare 隧道。
-- **默认工具面保持简单**：稳定的核心工具默认可用，高级 Harness 能力按需开启。
 
 ## 让项目记住每次对话
 
