@@ -280,5 +280,5 @@ jobs:
             dist/macos/*.dmg
             dist/linux-headless/*.tar.gz
             dist/linux-headless/SHA256SUMS.txt
-            dist/linux-desktop/*.deb
-            dist/linux-desktop/*.AppImage
+            dist/linux-desktop/deb/*.deb
+            dist/linux-desktop/appimage/*.AppImage
