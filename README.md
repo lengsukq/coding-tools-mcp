@@ -26,6 +26,8 @@
 
 Coding Tools MCP 是一个 **本地优先、跨设备、与模型及 Agent Harness 解耦的 AI 开发运行时**。连接一次 MCP，即可让兼容的 AI 客户端访问本机、其他电脑和云服务器上的授权工作区，并持续完成真实软件工程任务。
 
+**项目来源与致谢**：本项目是社区维护的 downstream runtime，源自 [Coding Tools MCP 原项目（xyTom）](https://github.com/xyTom/coding-tools-mcp)，并基于 [mybolide 的 Rust/Tauri 桌面端版本](https://github.com/mybolide/coding-tools-mcp) 继续开发。感谢原作者及所有贡献者的开源工作。本版本独立维护与发布，并非官方发行版；原项目文档请见 [Coding Tools MCP 官方文档](https://coding-tools-mcp.github.io/)，许可与归属见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
+
 命令权限：工作区可继承全局策略或独立覆盖。全命令权限（`dangerous`）无需逐条配置普通命令白名单，但不代表主机终端授权；仍保留工作区路径和危险操作检查。使用 `check_exec_environment` 或 `server_info` 查看生效模式、来源和白名单是否执行。命令不存在（`COMMAND_NOT_FOUND`）、未获授权与路径受限应分别排查，不能通过追加白名单解决所有问题。当前 `filesystem_scope` 仍仅支持 `workspace`；主机终端的独立授权设计见 [设计说明](docs/host-terminal-design.md)。
 
 <p align="center">

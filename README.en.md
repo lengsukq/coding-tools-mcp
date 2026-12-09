@@ -26,6 +26,8 @@ Temporary high-risk command authorization is a separate, local desktop opt-in: 1
 
 Coding Tools MCP is a **local-first, cross-device AI development runtime, independent of the model and agent harness**. Connect once over MCP to access authorized workspaces on your own machine, peer computers and cloud servers, and carry real software engineering work across conversations.
 
+**Origins and acknowledgments:** This community-maintained downstream runtime originates from [Coding Tools MCP by xyTom](https://github.com/xyTom/coding-tools-mcp) and builds on [mybolide's Rust/Tauri desktop version](https://github.com/mybolide/coding-tools-mcp). Thanks to the original authors and all contributors. This downstream is independently maintained and released, not an official distribution. See the [upstream documentation](https://coding-tools-mcp.github.io/), [LICENSE](LICENSE), and [NOTICE](NOTICE).
+
 Command permissions: workspaces can inherit or override the global policy. Full command permissions (`dangerous`) bypass ordinary command allowlists, but do not grant host-terminal access or remove workspace path and dangerous-operation checks. Use `check_exec_environment` or `server_info` to inspect the effective mode, its source and allowlist enforcement. Distinguish missing programs (`COMMAND_NOT_FOUND`), denied commands and restricted paths. Currently `filesystem_scope` only supports `workspace`; see the [host-terminal design](docs/host-terminal-design.md) for the separate authorization proposal.
 
 <p align="center">

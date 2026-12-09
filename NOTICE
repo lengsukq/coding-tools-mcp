@@ -1,0 +1,15 @@
+Coding Tools MCP
+Copyright 2026 Coding Tools MCP Contributors
+
+This product includes software and documentation developed for the
+Coding Tools MCP project.
+
+Source: https://github.com/xyTom/coding-tools-mcp
+
+This community-maintained downstream is based on the upstream project
+and the Rust/Tauri desktop work from:
+https://github.com/mybolide/coding-tools-mcp
+
+Downstream source: https://github.com/lengsukq/coding-tools-mcp
+
+See LICENSE for the Apache License, Version 2.0.
