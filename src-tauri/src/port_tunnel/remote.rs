@@ -30,6 +30,8 @@ const PATH: &str = "/api/lan/v1/port-preview";
 const PROTOCOL: &str = "ctm-port-stream-v1";
 const ACK: &str = "x-ctm-port-ack";
 const MAX_SECONDS: u64 = 86400;
+// Bound replay tombstones; retain them for the maximum possible lease duration.
+const MAX_RECENT_LEASES: usize = 4096;
 
 struct Lease {
     id: String,
@@ -44,8 +46,9 @@ struct Incoming {
     peer_binding: Option<String>,
     minutes: u64,
     allowed: HashSet<u16>,
+    dynamic_ports: bool,
     used: HashSet<u16>,
-    closed: HashSet<String>,
+    closed: HashMap<String, Instant>,
     leases: HashMap<String, Lease>,
 }
 type IncomingRegistry = Arc<Mutex<Incoming>>;
@@ -59,9 +62,13 @@ fn incoming() -> std::sync::MutexGuard<'static, Incoming> {
     INCOMING.lock().unwrap_or_else(|e| e.into_inner())
 }
 fn expire_incoming(s: &mut Incoming) {
+    let now = Instant::now();
+    s.closed.retain(|_, deadline| *deadline > now);
+    let closed = &mut s.closed;
     s.leases.retain(|id, l| {
-        let active = l.expires > Instant::now();
+        let active = l.expires > now;
         if !active {
+            closed.insert(id.clone(), now + Duration::from_secs(MAX_SECONDS));
             manager::audit("port_tunnel_peer_expired", id, l.port);
         }
         active
@@ -71,7 +78,7 @@ fn expire_incoming(s: &mut Incoming) {
 pub(super) fn incoming_status() -> Value {
     let mut s = incoming();
     expire_incoming(&mut s);
-    json!({"peer_id":s.peer,"max_minutes":s.minutes,"allowed_ports":s.allowed,"leases":s.leases.values().map(|l|json!({"tunnel_id":l.id,"port":l.port,"remaining_seconds":l.expires.saturating_duration_since(Instant::now()).as_secs(),"active_connections":16-l.connections.available_permits()})).collect::<Vec<_>>()})
+    json!({"peer_id":s.peer,"max_minutes":s.minutes,"max_active":manager::MAX_ACTIVE,"dynamic_ports":s.dynamic_ports,"allowed_ports":s.allowed,"leases":s.leases.values().map(|l|json!({"tunnel_id":l.id,"port":l.port,"remaining_seconds":l.expires.saturating_duration_since(Instant::now()).as_secs(),"active_connections":16-l.connections.available_permits()})).collect::<Vec<_>>()})
 }
 pub(super) fn close_incoming() {
     let mut s = incoming();
@@ -79,6 +86,7 @@ pub(super) fn close_incoming() {
     s.peer = None;
     s.peer_binding = None;
     s.allowed.clear();
+    s.dynamic_ports = false;
     s.used.clear();
     s.closed.clear();
 }
@@ -96,6 +104,7 @@ pub(super) fn peer_binding(settings: &AppSettings, id: &str) -> Option<String> {
     if !peer_enabled(settings, id) {
         return None;
     }
+
     let peer = settings
         .lan_federation
         .paired_peers
@@ -116,11 +125,13 @@ pub(crate) fn configure_incoming(
     peer: Option<String>,
     minutes: u64,
     ports: Vec<u16>,
+    dynamic_ports: bool,
 ) -> Result<Value, String> {
     if !(1..=1440).contains(&minutes)
         || ports.len() > 32
         || ports.iter().any(|p| !manager::valid_port(*p, 0))
-        || (peer.is_some() && ports.is_empty())
+        || (peer.is_some() && !dynamic_ports && ports.is_empty())
+        || (dynamic_ports && !ports.is_empty())
     {
         return Err("INVALID_PEER_PREVIEW_POLICY".into());
     }
@@ -134,6 +145,7 @@ pub(crate) fn configure_incoming(
     s.leases.clear();
     s.used.clear();
     s.closed.clear();
+    s.dynamic_ports = peer.is_some() && dynamic_ports;
     s.peer = peer;
     s.peer_binding = binding;
     s.minutes = minutes;
@@ -158,7 +170,7 @@ fn reserve(
 ) -> Result<LeaseTicket, &'static str> {
     expire_incoming(s);
     if s.peer.as_deref() != Some(peer)
-        || !s.allowed.contains(&port)
+        || (!s.dynamic_ports && !s.allowed.contains(&port))
         || !manager::valid_port(port, gateway)
         || seconds == 0
         || seconds > MAX_SECONDS
@@ -170,13 +182,18 @@ fn reserve(
         if !prepare {
             return Err("PEER_PORT_PREPARE_REQUIRED");
         }
-        if s.closed.contains(id) || s.closed.len() >= 128 {
+        if s.closed.contains_key(id) || s.closed.len() + s.leases.len() >= MAX_RECENT_LEASES {
             return Err("PEER_PORT_LEASE_CLOSED");
         }
-        if s.used.contains(&port) || s.leases.len() >= 5 {
+        if (!s.dynamic_ports && s.used.contains(&port))
+            || s.leases.values().any(|l| l.port == port)
+            || s.leases.len() >= manager::MAX_ACTIVE
+        {
             return Err("PEER_PORT_LEASE_USED_OR_LIMIT");
         }
-        s.used.insert(port);
+        if !s.dynamic_ports {
+            s.used.insert(port);
+        }
         s.leases.insert(
             id.into(),
             Lease {
@@ -316,6 +333,7 @@ async fn accept_incoming(
     let binding = binding_for(&peer, &secret);
     if mode == "close" {
         let mut s = registry.lock().unwrap_or_else(|e| e.into_inner());
+        expire_incoming(&mut s);
         if s.peer.as_deref() != Some(peer.device_id.as_str())
             || s.peer_binding.as_deref() != Some(binding.as_str())
         {
@@ -326,10 +344,19 @@ async fn accept_incoming(
                 return StatusCode::FORBIDDEN.into_response();
             }
             s.leases.remove(id);
+            s.closed
+                .insert(id.into(), Instant::now() + Duration::from_secs(MAX_SECONDS));
             manager::audit("port_tunnel_peer_closed", id, port);
-        } else if s.allowed.contains(&port) && s.closed.len() < 128 {
-            // Tombstone only this mapping, not a newly reapproved port.
-            s.closed.insert(id.into());
+        } else if (s.dynamic_ports || s.allowed.contains(&port))
+            && manager::valid_port(port, settings.global_gateway.local_port)
+            && !s.closed.contains_key(id)
+        {
+            if s.closed.len() + s.leases.len() >= MAX_RECENT_LEASES {
+                return StatusCode::TOO_MANY_REQUESTS.into_response();
+            }
+            // A delayed prepare for this ID must not resurrect a closed mapping.
+            s.closed
+                .insert(id.into(), Instant::now() + Duration::from_secs(MAX_SECONDS));
         }
         return ack_response(StatusCode::NO_CONTENT, &ack);
     }
@@ -756,6 +783,28 @@ mod tests {
         server_task.abort();
         backend_task.abort();
     }
+    #[test]
+    fn dynamic_peer_ports_reuse_after_expiry_but_old_lease_cannot_resume() {
+        let mut s = Incoming {
+            peer: Some("paired-a".into()),
+            minutes: 10,
+            dynamic_ports: true,
+            ..Incoming::default()
+        };
+        for port in 4000..4005 {
+            let id = format!("{port:032x}");
+            reserve(&mut s, "paired-a", &id, port, 600, 28765, true).unwrap();
+        }
+        assert!(reserve(&mut s, "paired-a", "extra", 4005, 600, 28765, true).is_err());
+        assert!(reserve(&mut s, "other", "extra", 4005, 600, 28765, true).is_err());
+        let id = format!("{:032x}", 4000);
+        s.leases.get_mut(&id).unwrap().expires = Instant::now() - Duration::from_secs(1);
+        expire_incoming(&mut s);
+        assert!(reserve(&mut s, "paired-a", &id, 4000, 600, 28765, true).is_err());
+        assert!(reserve(&mut s, "paired-a", "new", 4000, 600, 28765, true).is_ok());
+        assert!(s.used.is_empty());
+    }
+
     #[test]
     fn peer_lease_is_scoped_and_cannot_extend() {
         let mut s = Incoming {

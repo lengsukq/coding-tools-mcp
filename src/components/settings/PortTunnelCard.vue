@@ -4,7 +4,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import BaseButton from "$src/components/ui/BaseButton.vue";
 import SelectField from "$src/components/ui/SelectField.vue";
-import TextField from "$src/components/ui/TextField.vue";
 
 interface Mapping {
   tunnel_id: string;
@@ -21,15 +20,14 @@ interface Mapping {
 
 async function configureIncoming(enabled: boolean) {
   if (busy.value) return;
-  const allowed = [...new Set(incomingPorts.value.split(/[,，\s]+/).filter(Boolean).map(Number))];
-  if (enabled && (!incomingPeer.value || !allowed.length || allowed.some((p) => !Number.isInteger(p) || p < 1024 || p > 65535))) {
-    error.value = "请选择已配对来源设备并输入有效的本机 HTTP 端口";
+  if (enabled && !incomingPeer.value) {
+    error.value = "请选择已配对来源设备";
     return;
   }
   busy.value = true;
   try {
-    if (enabled && !await ask(`允许配对设备 ${deviceName(incomingPeer.value)} 使用加密通道访问本机端口 ${allowed.join(", ")} 并临时共享至其公网入口？单次最长 ${incomingDuration.value} 分钟，链接持有者可访问服务。仅批准可信开发服务。`, {title: "批准配对设备端口访问", kind: "warning"})) return;
-    await invoke("set_port_tunnel_incoming_policy", {peerId:enabled ? incomingPeer.value : null, minutes:Number(incomingDuration.value), ports:enabled ? allowed : []});
+    if (enabled && !await ask(`允许配对设备 ${deviceName(incomingPeer.value)} 在本次授权期间动态选择本机开发 HTTP 端口并临时共享？无需逐个批准端口，同时最多 5 条，单次最长 ${incomingDuration.value} 分钟。链接持有者可访问服务，请仅对可信设备和开发环境开启。`, {title: "批准配对设备动态端口访问", kind: "warning"})) return;
+    await invoke("set_port_tunnel_incoming_policy", {peerId:enabled ? incomingPeer.value : null, minutes:Number(incomingDuration.value), ports:[], dynamicPorts:enabled});
     notice.value = enabled ? "已批准来源设备，等待远程映射" : "已关闭入站授权和连接";
     error.value = "";
   } catch (e) { error.value = String(e); }
@@ -39,6 +37,8 @@ async function configureIncoming(enabled: boolean) {
 interface Status {
   enabled: boolean;
   max_minutes: number;
+  dynamic_ports: boolean;
+  max_active: number;
   allowed_ports: number[];
   public_base: string;
   device_id: string | null;
@@ -46,6 +46,8 @@ interface Status {
   incoming: {
     peer_id: string | null;
     max_minutes: number;
+    dynamic_ports: boolean;
+    max_active: number;
     allowed_ports: number[];
     leases: { tunnel_id: string; port: number; remaining_seconds: number; active_connections: number }[];
   };
@@ -53,11 +55,9 @@ interface Status {
 }
 
 const duration = ref("10");
-const ports = ref("");
 const target = ref("local");
 const incomingPeer = ref("");
 const incomingDuration = ref("10");
-const incomingPorts = ref("");
 const status = ref<Status | null>(null);
 const error = ref("");
 const busy = ref(false);
@@ -91,11 +91,9 @@ async function refresh() {
     status.value = next;
     if (!loaded) {
       duration.value = String(next.max_minutes);
-      ports.value = next.allowed_ports.join(", ");
       target.value = next.device_id ?? "local";
       incomingPeer.value = next.incoming.peer_id ?? "";
       incomingDuration.value = String(next.incoming.max_minutes);
-      incomingPorts.value = next.incoming.allowed_ports.join(", ");
       loaded = true;
     }
     error.value = "";
@@ -108,18 +106,14 @@ async function refresh() {
 
 async function configure(enabled: boolean) {
   if (busy.value) return;
-  const allowed = [...new Set(ports.value.split(/[,，\s]+/).filter(Boolean).map(Number))];
-  if (enabled && (!allowed.length || allowed.some((p) => !Number.isInteger(p) || p < 1024 || p > 65535))) {
-    error.value = "请输入有效的本机 HTTP 端口，例如 3000, 5173, 8080";
-    return;
-  }
   busy.value = true;
   try {
-    if (enabled && !await ask(`允许已认证 AI 将 ${deviceName(target.value === "local" ? null : target.value)} 的端口 ${allowed.join(", ")} 通过现有 HTTPS 公网地址临时共享？默认 10 分钟，单次最长 ${duration.value} 分钟。远程设备必须另行批准。链接持有者可访问服务，请勿填写敏感端口。`, { title: "允许临时端口穿透", kind: "warning" })) return;
+    if (enabled && !await ask(`允许已认证 AI 在本次授权期间自行选择 ${deviceName(target.value === "local" ? null : target.value)} 的开发 HTTP 端口并通过现有 HTTPS 地址临时共享？同时最多 5 条，默认 10 分钟（不超过所选上限），单次最长 ${duration.value} 分钟。远程设备仍需独立授权。链接持有者可访问服务，常见敏感端口会被阻止，但无法识别任意端口上的敏感服务。`, { title: "允许 AI 动态端口穿透", kind: "warning" })) return;
     status.value = await invoke<Status>("set_port_tunnel_policy", {
       enabled,
       minutes: Number(duration.value),
-      ports: enabled ? allowed : [],
+      ports: [],
+      dynamicPorts: enabled,
       deviceId: enabled && target.value !== "local" ? target.value : null,
     });
     error.value = "";
@@ -164,7 +158,8 @@ onBeforeUnmount(() => { disposed = true; clearInterval(timer); });
     <div v-if="error" class="ui-danger text-xs" role="alert">{{ error }}</div>
     <p v-if="notice" class="ui-muted text-xs" role="status">{{ notice }}</p>
     <template v-if="status?.enabled">
-      <p class="ui-muted text-xs">目标：{{ deviceName(status.device_id) }} · 允许端口：{{ status.allowed_ports.join(", ") }}；最长 {{ status.max_minutes }} 分钟，同时最多 5 个映射。到期或关闭后需要重新授权对应端口。</p>
+      <p class="ui-muted text-xs">目标：{{ deviceName(status.device_id) }} · {{ status.tunnels.length }}/{{ status.max_active ?? 5 }} 条映射 · 单次最长 {{ status.max_minutes }} 分钟</p>
+      <p class="ui-muted text-xs">{{ status.dynamic_ports ? "AI 可自行创建、关闭和更换开发端口，过期后释放名额；新映射使用新链接。" : "旧白名单授权：" + status.allowed_ports.join(", ") + "。撤销后重新开启即可使用动态端口。" }}</p>
       <div v-for="entry in status.tunnels" :key="entry.tunnel_id" class="ui-inset ui-stack p-3">
         <div class="flex items-center justify-between gap-2">
           <strong class="text-sm">{{ entry.label || `端口 ${entry.port}` }}</strong>
@@ -181,7 +176,7 @@ onBeforeUnmount(() => { disposed = true; clearInterval(timer); });
     </template>
     <template v-else>
       <SelectField v-model="target" label="目标设备" :options="deviceOptions" :disabled="busy || !status" />
-      <TextField v-model="ports" label="允许穿透的目标 HTTP 端口" placeholder="3000, 5173, 8080" :disabled="busy || !status" hint="仅批准开发预览服务；远程设备还需独立授权。" />
+      <p class="ui-muted text-xs">无需填写端口。AI 可自动选择开发 HTTP 端口；同时最多 5 条，常见敏感端口自动禁止。</p>
       <SelectField v-model="duration" label="单次有效期上限（默认 10 分钟）" :options="options" :disabled="busy || !status" />
       <BaseButton :disabled="busy || !status" @click="configure(true)">开启端口穿透授权</BaseButton>
       <BaseButton v-if="!status" variant="secondary" :disabled="busy" @click="configure(false)">撤销任何现有授权</BaseButton>
@@ -192,7 +187,7 @@ onBeforeUnmount(() => { disposed = true; clearInterval(timer); });
         <span class="ui-muted text-xs">{{ status?.incoming.peer_id ? "已授权" : "未授权" }}</span>
       </div>
       <template v-if="status?.incoming.peer_id">
-        <p class="ui-muted text-xs">{{ deviceName(status.incoming.peer_id) }} · 端口 {{ status.incoming.allowed_ports.join(", ") }} · 最长 {{ status.incoming.max_minutes }} 分钟</p>
+        <p class="ui-muted text-xs">{{ deviceName(status.incoming.peer_id) }} · {{ status.incoming.dynamic_ports ? "动态端口" : "旧白名单：" + status.incoming.allowed_ports.join(", ") }} · {{ status.incoming.leases.length }}/{{ status.incoming.max_active ?? 5 }} 条 · 最长 {{ status.incoming.max_minutes }} 分钟</p>
         <div v-for="lease in status.incoming.leases" :key="lease.tunnel_id" class="flex items-center justify-between gap-2 text-xs">
           <span>端口 {{ lease.port }} · {{ lease.active_connections }} 个连接</span>
           <span class="font-mono tabular-nums">{{ remaining(lease.remaining_seconds) }}</span>
@@ -201,7 +196,7 @@ onBeforeUnmount(() => { disposed = true; clearInterval(timer); });
       </template>
       <template v-else>
         <SelectField v-model="incomingPeer" label="来源设备" :options="incomingOptions" :disabled="busy || !status" />
-        <TextField v-model="incomingPorts" label="本机允许的端口" placeholder="5173, 8080" :disabled="busy || !status" />
+        <p class="ui-muted text-xs">批准后，此设备可动态选择开发 HTTP 端口，无需逐个填写。</p>
         <SelectField v-model="incomingDuration" label="入站单次有效期上限" :options="options" :disabled="busy || !status" />
         <BaseButton :disabled="busy || !status || !incomingPeer" @click="configureIncoming(true)">批准此设备的入站访问</BaseButton>
         <BaseButton v-if="!status" variant="secondary" :disabled="busy" @click="configureIncoming(false)">撤销任何入站授权</BaseButton>

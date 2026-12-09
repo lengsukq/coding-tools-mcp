@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 const DEFAULT_MINUTES: u64 = 10;
 const MAX_MINUTES: u64 = 1440;
-const MAX_ACTIVE: usize = 5;
+pub(super) const MAX_ACTIVE: usize = 5;
 const MAX_APPROVED: usize = 32;
 
 #[derive(Clone)]
@@ -41,6 +41,7 @@ struct PortTunnelManager {
     enabled: bool,
     minutes: u64,
     allowed: HashSet<u16>,
+    dynamic_ports: bool,
     used: HashSet<u16>,
     entries: HashMap<String, Active>,
     base: String,
@@ -221,6 +222,7 @@ pub(crate) fn close_all() {
     clear(&mut s);
     s.enabled = false;
     s.used.clear();
+    s.dynamic_ports = false;
     s.device_id = None;
     s.peer_binding = None;
     s.base.clear();
@@ -228,7 +230,7 @@ pub(crate) fn close_all() {
     super::remote::close_incoming();
 }
 pub(crate) fn definition() -> Value {
-    json!({"name":"port_tunnel","title":"Temporary port preview","description":"Owner-approved temporary HTTP preview on the existing Global Gateway. Default 10 minutes; owner sets upper limit up to 24h. Capability URL is secret. No renew, no provider selection. For a paired peer pass device_id from device_list; both devices must approve the exact peer and port. Use path_mode=preserve for an app configured with the returned base_path; otherwise the prefix is stripped.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["create","list","status","close","capabilities"]},"port":{"type":"integer","minimum":1024,"maximum":65535},"device_id":{"type":"string","description":"Omit for local; use approved paired device ID for a remote target."},"duration_minutes":{"type":"integer","minimum":1,"maximum":1440},"label":{"type":"string","maxLength":80},"path_mode":{"type":"string","enum":["strip","preserve"],"default":"strip"},"tunnel_id":{"type":"string"}},"required":["action"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true}})
+    json!({"name":"port_tunnel","title":"Temporary port preview","description":"Owner-approved temporary HTTP preview on the existing Global Gateway. When dynamic_ports is enabled, choose a development HTTP port directly; close and create a fresh mapping to change ports or reopen an expired preview. At most 5 active mappings across clients. Default 10 minutes; owner sets upper limit up to 24h. No implicit renewal. Capability URL is secret. Protected ports and the gateway are excluded. For paired devices both owners must approve the peer; legacy exact-port policies remain supported. Use path_mode=preserve for an app configured with the returned base_path; otherwise the prefix is stripped.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["create","list","status","close","capabilities"]},"port":{"type":"integer","minimum":1024,"maximum":65535},"device_id":{"type":"string","description":"Omit for local; use approved paired device ID for a remote target."},"duration_minutes":{"type":"integer","minimum":1,"maximum":1440},"label":{"type":"string","maxLength":80},"path_mode":{"type":"string","enum":["strip","preserve"],"default":"strip"},"tunnel_id":{"type":"string"}},"required":["action"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true}})
 }
 pub(super) fn call(owner: &str, gateway: u16, args: &Value) -> Result<Value, String> {
     let mut s = state();
@@ -279,7 +281,7 @@ fn call_inner(
     }
     if action == "capabilities" {
         return Ok(
-            json!({"enabled":s.enabled,"available":!s.base.is_empty(),"default_minutes":DEFAULT_MINUTES.min(s.minutes),"max_minutes":s.minutes,"hard_max_minutes":MAX_MINUTES,"max_active":MAX_ACTIVE,"allowed_ports":s.allowed,"remote_devices":true,"approved_device_id":s.device_id}),
+            json!({"enabled":s.enabled,"available":!s.base.is_empty(),"default_minutes":DEFAULT_MINUTES.min(s.minutes),"max_minutes":s.minutes,"hard_max_minutes":MAX_MINUTES,"max_active":MAX_ACTIVE,"active_count":s.entries.len(),"dynamic_ports":s.dynamic_ports,"allowed_ports":s.allowed,"remote_devices":true,"approved_device_id":s.device_id}),
         );
     }
     if !s.enabled || s.base.is_empty() {
@@ -304,7 +306,7 @@ fn call_inner(
                 .get("port")
                 .and_then(Value::as_u64)
                 .and_then(|p| u16::try_from(p).ok())
-                .filter(|p| valid_port(*p, gateway) && s.allowed.contains(p))
+                .filter(|p| valid_port(*p, gateway) && (s.dynamic_ports || s.allowed.contains(p)))
                 .ok_or("PORT_NOT_APPROVED")?;
             if let Some(a) = s
                 .entries
@@ -316,7 +318,10 @@ fn call_inner(
                 }
                 return Ok(summary(&a.entry, &s.base));
             }
-            if s.used.contains(&port) {
+            if s.entries.values().any(|a| a.entry.port == port) {
+                return Err("PORT_ALREADY_MAPPED".into());
+            }
+            if !s.dynamic_ports && s.used.contains(&port) {
                 return Err("PORT_LEASE_ALREADY_USED: owner must reapprove".into());
             }
             if s.entries.len() >= MAX_ACTIVE {
@@ -368,7 +373,9 @@ fn call_inner(
                 peer_binding: s.peer_binding.clone(),
             };
             let result = summary(&entry, &s.base);
-            s.used.insert(port);
+            if !s.dynamic_ports {
+                s.used.insert(port);
+            }
             s.entries.insert(id.clone(), Active { entry, _cancel: tx });
             audit("port_tunnel_created", &id, port);
             Ok(result)
@@ -405,11 +412,13 @@ pub(crate) fn local_config(
     minutes: u64,
     ports: Vec<u16>,
     device_id: Option<String>,
+    dynamic_ports: bool,
 ) -> Result<Value, String> {
     if !(1..=MAX_MINUTES).contains(&minutes)
         || ports.len() > MAX_APPROVED
         || ports.iter().any(|p| !valid_port(*p, 0))
-        || (enabled && ports.is_empty())
+        || (enabled && !dynamic_ports && ports.is_empty())
+        || (dynamic_ports && !ports.is_empty())
     {
         return Err("INVALID_PORT_TUNNEL_POLICY".into());
     }
@@ -429,6 +438,7 @@ pub(crate) fn local_config(
     s.enabled = enabled;
     s.minutes = minutes;
     s.allowed = ports.into_iter().collect();
+    s.dynamic_ports = enabled && dynamic_ports;
     s.used.clear();
     s.device_id = if enabled { device_id } else { None };
     s.peer_binding = binding;
@@ -448,7 +458,7 @@ pub(crate) fn local_config(
 pub(crate) fn local_status() -> Value {
     let mut s = state();
     expire(&mut s);
-    let mut result = json!({"enabled":s.enabled,"max_minutes":s.minutes,"allowed_ports":s.allowed,"device_id":s.device_id,"public_base":s.base,"tunnels":s.entries.values().map(|a|summary(&a.entry,&s.base)).collect::<Vec<_>>()});
+    let mut result = json!({"enabled":s.enabled,"max_minutes":s.minutes,"max_active":MAX_ACTIVE,"dynamic_ports":s.dynamic_ports,"allowed_ports":s.allowed,"device_id":s.device_id,"public_base":s.base,"tunnels":s.entries.values().map(|a|summary(&a.entry,&s.base)).collect::<Vec<_>>()});
     drop(s);
     let settings = crate::settings::AppSettings::load_or_default();
     result["peers"] = json!(settings
@@ -511,6 +521,47 @@ mod tests {
             ..PortTunnelManager::default()
         }
     }
+    #[test]
+    fn dynamic_ports_reuse_slots_without_reapproval_and_keep_owner_limits() {
+        let mut m = manager();
+        m.dynamic_ports = true;
+        m.allowed.clear();
+        for port in 4000..4005 {
+            call_inner(&mut m, "a", 5173, &json!({"action":"create","port":port})).unwrap();
+        }
+        assert!(call_inner(&mut m, "b", 5173, &json!({"action":"create","port":4005})).is_err());
+        assert!(call_inner(&mut m, "b", 5173, &json!({"action":"create","port":4000})).is_err());
+        let first = m
+            .entries
+            .values()
+            .find(|a| a.entry.port == 4000)
+            .unwrap()
+            .entry
+            .clone();
+        call_inner(
+            &mut m,
+            "a",
+            5173,
+            &json!({"action":"close","tunnel_id":first.id}),
+        )
+        .unwrap();
+        let second =
+            call_inner(&mut m, "a", 5173, &json!({"action":"create","port":4000})).unwrap();
+        assert_ne!(second["tunnel_id"], first.id);
+        assert_ne!(
+            second["public_url"],
+            format!("{}/p/{}/", m.base, first.token)
+        );
+        assert!(first.cancel.has_changed().is_err());
+        let id = second["tunnel_id"].as_str().unwrap();
+        m.entries.get_mut(id).unwrap().entry.expires = Instant::now() - Duration::from_secs(1);
+        expire(&mut m);
+        assert!(call_inner(&mut m, "a", 5173, &json!({"action":"create","port":4006})).is_ok());
+        assert!(call_inner(&mut m, "a", 5173, &json!({"action":"create","port":3306})).is_err());
+        assert!(call_inner(&mut m, "a", 5173, &json!({"action":"create","port":5173})).is_err());
+        assert!(m.used.is_empty());
+    }
+
     #[test]
     fn default_ttl_and_owner_scope_and_no_renewal() {
         let mut m = manager();
