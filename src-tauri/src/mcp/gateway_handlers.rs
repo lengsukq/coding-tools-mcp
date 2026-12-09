@@ -49,6 +49,7 @@ fn normalize_session_id(value: &str) -> Option<String> {
 
 pub fn gateway_tool_definitions() -> Vec<Value> {
     vec![
+        crate::port_tunnel::definition(),
         gateway_tool(
             "device_list",
             "List LAN devices",
@@ -111,6 +112,7 @@ pub fn is_gateway_tool(name: &str) -> bool {
             | "workspace_current"
             | "workspace_select"
             | "workspace_invoke"
+            | "port_tunnel"
     )
 }
 

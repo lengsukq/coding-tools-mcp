@@ -309,6 +309,7 @@ pub fn reserved_builtin_tool_names() -> HashSet<String> {
         "computer_session",
         "computer_observe",
         "computer_action",
+        "port_tunnel",
         "mcp_upstream_list",
         "mcp_upstream_tools",
         "mcp_upstream_call",

@@ -18,6 +18,7 @@ mod local_network;
 mod mcp;
 pub mod planning;
 mod platform;
+mod port_tunnel;
 mod review;
 mod runtime;
 mod secret;
@@ -72,6 +73,10 @@ mod desktop_shell {
         set_upstream_mcp_server_mode, start_runtime, stop_runtime, sync_all_upstream_mcp_servers,
         test_and_sync_upstream_mcp_server, uninstall_software, update_upstream_mcp_disabled_tools,
         update_workspace,
+    };
+    use commands::{
+        close_port_tunnel, get_port_tunnel_status, set_port_tunnel_incoming_policy,
+        set_port_tunnel_policy,
     };
     use commands::{enable_high_risk_grant, get_high_risk_grant, revoke_high_risk_grant};
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -411,6 +416,10 @@ mod desktop_shell {
                 Ok(())
             })
             .invoke_handler(tauri::generate_handler![
+                get_port_tunnel_status,
+                set_port_tunnel_policy,
+                set_port_tunnel_incoming_policy,
+                close_port_tunnel,
                 get_high_risk_grant,
                 enable_high_risk_grant,
                 revoke_high_risk_grant,

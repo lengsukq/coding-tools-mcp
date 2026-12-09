@@ -131,6 +131,13 @@ impl RuntimeSupervisor {
             let mut guard = policy_lock
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            crate::port_tunnel::observe_base(
+                if settings.global_gateway.enabled && next_policy.auth.auth_enabled() {
+                    &next_policy.configured_public_url
+                } else {
+                    ""
+                },
+            );
             *guard = next_policy;
         }
         append_profile_log(

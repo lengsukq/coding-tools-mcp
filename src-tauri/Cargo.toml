@@ -1,6 +1,6 @@
 [package]
 name = "coding-tools-mcp-desktop"
-version = "0.3.10"
+version = "0.3.11"
 description = "Coding Tools MCP desktop client and headless runtime"
 authors = ["Coding Tools MCP Contributors"]
 repository = "https://github.com/lengsukq/coding-tools-mcp"
@@ -44,6 +44,10 @@ futures-core = "0.3"
 axum = { version = "0.8", features = ["form"] }
 tower-http = { version = "0.6", features = ["cors"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+ring = "0.17"
 walkdir = "2"
 ignore = "0.4"
 regex = "1"

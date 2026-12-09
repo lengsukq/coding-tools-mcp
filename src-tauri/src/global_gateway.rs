@@ -128,6 +128,11 @@ pub async fn ensure_started() -> AppResult<GlobalGatewayStatusDto> {
             None => true,
         };
         if tunnel_alive && runtime.config == config {
+            crate::port_tunnel::observe_base(if settings.global_mcp_auth_type == "noauth" {
+                ""
+            } else {
+                &runtime.public_url
+            });
             return Ok(status_from_runtime(runtime));
         }
     }
@@ -135,6 +140,7 @@ pub async fn ensure_started() -> AppResult<GlobalGatewayStatusDto> {
         stop_runtime(runtime, false).await?;
     }
 
+    crate::port_tunnel::observe_base("");
     let tunnel_result = start_tunnel(&config, &settings).await;
     let (public_url, tunnel) = tunnel_result?;
 
@@ -154,6 +160,11 @@ pub async fn ensure_started() -> AppResult<GlobalGatewayStatusDto> {
         tunnel,
     };
     let status = status_from_runtime(&runtime);
+    crate::port_tunnel::observe_base(if settings.global_mcp_auth_type == "noauth" {
+        ""
+    } else {
+        &runtime.public_url
+    });
     *guard = Some(runtime);
     Ok(status)
 }
@@ -164,6 +175,7 @@ pub async fn force_restart_cloudflare_tunnel() -> AppResult<GlobalGatewayStatusD
     let config = settings.global_gateway.clone();
     validate_cloudflare_quick_restart(&config)?;
 
+    crate::port_tunnel::observe_base("");
     let mut guard = RUNTIME.lock().await;
     if let Some(runtime) = guard.take() {
         stop_runtime(runtime, true).await?;
@@ -205,6 +217,11 @@ pub async fn force_restart_cloudflare_tunnel() -> AppResult<GlobalGatewayStatusD
         tunnel,
     };
     let status = status_from_runtime(&runtime);
+    crate::port_tunnel::observe_base(if settings.global_mcp_auth_type == "noauth" {
+        ""
+    } else {
+        &runtime.public_url
+    });
     *guard = Some(runtime);
     Ok(status)
 }
@@ -228,6 +245,7 @@ fn validate_cloudflare_quick_restart(config: &GlobalGatewayConfig) -> AppResult<
 
 pub async fn stop() -> AppResult<()> {
     let mut guard = RUNTIME.lock().await;
+    crate::port_tunnel::observe_base("");
     if let Some(runtime) = guard.take() {
         stop_runtime(runtime, false).await?;
     }

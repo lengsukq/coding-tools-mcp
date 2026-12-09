@@ -6,14 +6,14 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::{
     header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, WWW_AUTHENTICATE},
     HeaderMap, StatusCode,
 };
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -285,6 +285,16 @@ pub fn spawn_gateway_listener(
         shutdown_rx: sse_shutdown_rx,
     };
     let listener = bind_listener(port, allow_lan_access)?;
+    {
+        let live = policy.read().unwrap_or_else(|e| e.into_inner());
+        crate::port_tunnel::observe_base(
+            if settings.global_gateway.enabled && live.auth.auth_enabled() {
+                &live.configured_public_url
+            } else {
+                ""
+            },
+        );
+    }
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let handle = crate::async_rt::spawn(async move {
         if let Err(error) = serve(
@@ -333,6 +343,7 @@ async fn serve(
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = shutdown.await;
+            crate::port_tunnel::close_all();
             let _ = sse_shutdown_tx.send(true);
         })
         .await?;
@@ -378,10 +389,22 @@ fn build_router(state: ListenerState) -> Router {
             "/api/reviews/peer/{device_id}/{id}/diff",
             get(review_http::peer_review_api),
         );
+    let previews = Router::new()
+        .route("/p/{token}/", any(port_preview))
+        .route("/p/{token}/{*rest}", any(port_preview));
     protocol
         .merge(review)
+        .merge(previews)
         .with_state(state)
         .merge(crate::lan_peer::lan_router(lan_gateway))
+}
+
+async fn port_preview(State(state): State<ListenerState>, request: Request) -> Response {
+    let policy = state.policy_snapshot();
+    if !policy.auth.auth_enabled() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    crate::port_tunnel::proxy(state.bind_port, state.shutdown_rx.clone(), request).await
 }
 
 fn bind_listener(port: u16, allow_lan_access: bool) -> Result<tokio::net::TcpListener, String> {
@@ -626,6 +649,43 @@ async fn mcp_post(
     }
 
     let meta = RpcRequestMeta::from_body_with_len(&body, request_bytes);
+    // Only the verified HTTP ingress may manage preview capabilities. Raw
+    // workspace dispatch and caller-provided metadata cannot grant authority.
+    if meta.is_tool_call() && meta.tool_name == "port_tunnel" {
+        let args = body
+            .pointer("/params/arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let result = if !policy.auth.auth_enabled()
+            || auth.method == "none"
+            || headers.get("origin").is_some_and(|v| v == "null")
+        {
+            Err("PORT_TUNNEL_AUTH_REQUIRED".to_string())
+        } else if let Some(owner) = auth.computer_principal.as_deref() {
+            crate::port_tunnel::call(owner, state.bind_port, &args).await
+        } else {
+            Err("PORT_TUNNEL_AUTH_REQUIRED".to_string())
+        };
+        let structured = match result {
+            Ok(mut v) => {
+                v["ok"] = json!(true);
+                v
+            }
+            Err(e) => json!({"ok":false,"error":e}),
+        };
+        let response = json!({"jsonrpc":"2.0","id":body.get("id").cloned().unwrap_or(Value::Null),"result":{"isError":structured["ok"] != true,"structuredContent":structured,"content":[{"type":"text","text":structured.to_string()}]}});
+        let audit = ToolAuditCall::new(ToolAuditInput {
+            request_id: &meta.request_id,
+            tool_name: &meta.tool_name,
+            session_id: None,
+            auth_method: auth.method,
+            client_id: auth.client_id.as_deref(),
+            request_bytes,
+            body: &body,
+        });
+        record_tool_call(audit, None, &response);
+        return build_json_bytes_response(Bytes::from(response.to_string()), None);
+    }
     let computer_tool = meta.is_tool_call()
         && matches!(
             meta.tool_name.as_str(),

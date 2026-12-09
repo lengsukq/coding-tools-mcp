@@ -19,6 +19,35 @@ pub fn revoke_high_risk_grant() -> serde_json::Value {
     crate::tools::risk_grant::local_revoke()
 }
 
+#[tauri::command]
+pub fn get_port_tunnel_status() -> serde_json::Value {
+    crate::port_tunnel::local_status()
+}
+
+#[tauri::command]
+pub fn set_port_tunnel_policy(
+    enabled: bool,
+    minutes: u64,
+    ports: Vec<u16>,
+    device_id: Option<String>,
+) -> AppResult<serde_json::Value> {
+    crate::port_tunnel::local_config(enabled, minutes, ports, device_id).map_err(AppError::Message)
+}
+
+#[tauri::command]
+pub fn set_port_tunnel_incoming_policy(
+    peer_id: Option<String>,
+    minutes: u64,
+    ports: Vec<u16>,
+) -> AppResult<serde_json::Value> {
+    crate::port_tunnel::configure_incoming(peer_id, minutes, ports).map_err(AppError::Message)
+}
+
+#[tauri::command]
+pub fn close_port_tunnel(tunnel_id: String) -> serde_json::Value {
+    crate::port_tunnel::local_close(&tunnel_id)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalRuntimeSettingsDto {

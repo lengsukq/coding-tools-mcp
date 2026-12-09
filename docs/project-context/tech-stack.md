@@ -6,7 +6,7 @@
 
 | 属性 | 当前值 |
 | --- | --- |
-| 应用版本 | `0.3.10`（以 `package.json` 与 `src-tauri/Cargo.toml` 为准） |
+| 应用版本 | `0.3.11`（以 `package.json` 与 `src-tauri/Cargo.toml` 为准） |
 | Rust Edition | 2021 |
 | 前端语言 | TypeScript |
 | 桌面框架 | Tauri 2 |

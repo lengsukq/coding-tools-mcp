@@ -20,6 +20,7 @@
         "src/components/settings/KeyValueSecretEditor.vue",
         "src/components/settings/LanLocalDeviceCard.vue",
         "src/components/settings/LanPeersDiscoveryCard.vue",
+        "src/components/settings/PortTunnelCard.vue",
         "src/components/settings/UpstreamImportModal.vue",
         "src/components/settings/UpstreamServerEditorModal.vue",
         "src/components/settings/UpstreamServerListCard.vue",
@@ -42,7 +43,7 @@
         "src/views/ToolAuditView.vue",
         "src/views/WorkspaceView.vue"
       ],
-      "count": 37
+      "count": 38
     },
     {
       "name": "ConfirmDialog",
@@ -169,13 +170,14 @@
         "src/components/settings/GeneralProxyCard.vue",
         "src/components/settings/HighRiskGrantCard.vue",
         "src/components/settings/LanLocalDeviceCard.vue",
+        "src/components/settings/PortTunnelCard.vue",
         "src/components/workspace/RuntimePolicyPanel.vue",
         "src/views/ComponentGalleryView.vue",
         "src/views/settings/ComputerSettingsView.vue",
         "src/views/settings/GeneralSettingsView.vue",
         "src/views/settings/SoftwareSettingsView.vue"
       ],
-      "count": 10
+      "count": 11
     },
     {
       "name": "StatusPill",
@@ -217,6 +219,7 @@
         "src/components/settings/GeneralProxyCard.vue",
         "src/components/settings/LanLocalDeviceCard.vue",
         "src/components/settings/LanPeersDiscoveryCard.vue",
+        "src/components/settings/PortTunnelCard.vue",
         "src/components/settings/UpstreamServerEditorModal.vue",
         "src/components/workspace/RuntimePolicyPanel.vue",
         "src/views/ComponentGalleryView.vue",
@@ -224,7 +227,7 @@
         "src/views/settings/GeneralSettingsView.vue",
         "src/views/settings/SoftwareSettingsView.vue"
       ],
-      "count": 11
+      "count": 12
     },
     {
       "name": "ToggleSwitch",

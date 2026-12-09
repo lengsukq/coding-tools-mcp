@@ -4,6 +4,7 @@ import SaveBar from "$src/components/ui/SaveBar.vue";
 import SelectField from "$src/components/ui/SelectField.vue";
 import TextAreaField from "$src/components/ui/TextAreaField.vue";
 import HighRiskGrantCard from "$src/components/settings/HighRiskGrantCard.vue";
+import PortTunnelCard from "$src/components/settings/PortTunnelCard.vue";
 import type { GlobalRuntimeSettingsDto } from "$lib/api/settings";
 
 const PERMISSION_OPTIONS = [
@@ -64,6 +65,7 @@ const emit = defineEmits<{
       />
       <SaveBar :dirty="dirty" :busy="saving" :error="error" @save="emit('save')" />
       <HighRiskGrantCard />
+      <PortTunnelCard />
     </div>
   </GlassCard>
 </template>

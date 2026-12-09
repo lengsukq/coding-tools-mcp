@@ -4,6 +4,8 @@
 
 <h1 align="center">Coding Tools MCP</h1>
 
+Temporary port previews reuse the authenticated HTTPS Global Gateway. The desktop owner approves HTTP ports on the local or paired device, and AI can use `port_tunnel` to create links with a default 10-minute lease and an owner-configured maximum of 24 hours. Remote targets require independent owner approval and use signed, encrypted single-hop LAN streams. Expiry, revocation and public address changes invalidate links without starting extra tunnel processes. See the [port preview guide](docs/port-tunnel.md) for security and SPA compatibility limits.
+
 Temporary high-risk command authorization is a separate, local desktop opt-in: 1 minute by default, at most 10 minutes. Classified high-risk commands require it even in full command mode; MCP `confirm=true` cannot grant it. Expiry, revocation or application restart invalidates authorization; associated direct child processes are requested to stop, without rolling back completed effects. The grant applies to the target device only and does not extend workspace scope. Headless runtimes have no grant activation entry point yet. This is a command policy, not an OS sandbox.
 
 <p align="center">

@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "coding-tools-mcp-desktop"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -426,12 +426,16 @@ dependencies = [
  "flate2",
  "futures-core",
  "glob",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "ignore",
  "image",
  "jsonwebtoken",
  "libc",
  "regex",
  "reqwest 0.12.28",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

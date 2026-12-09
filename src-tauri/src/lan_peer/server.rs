@@ -147,7 +147,39 @@ pub fn lan_router(gateway: Arc<GatewayState>) -> Router {
         .route("/api/lan/v1/rpc", post(lan_rpc))
         .route("/api/lan/v1/review/{id}", get(lan_review))
         .route("/api/lan/v1/unpair", post(lan_unpair))
+        .route(
+            "/api/lan/v1/port-preview/{id}/{port}/{seconds}/{mode}",
+            get(lan_port_preview),
+        )
         .with_state(LanServerState { gateway })
+}
+
+async fn lan_port_preview(
+    State(state): State<LanServerState>,
+    PeerConnectAddr(remote): PeerConnectAddr,
+    request: axum::extract::Request,
+) -> Response {
+    // The peer transport is never served through a public reverse proxy or a
+    // direct loopback request, even if the caller has a normal MCP credential.
+    if request.method() != axum::http::Method::GET
+        || remote.is_none_or(|addr| addr.ip().is_loopback())
+        || request.headers().contains_key("origin")
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let settings = match verify_lan_surface(&state, request.headers(), remote) {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let path = request.uri().path();
+    let peer = match authenticate_peer_request(&settings, request.headers(), "GET", path, b"") {
+        Ok(p) => p,
+        Err(r) => return *r,
+    };
+    let Some(secret) = get_peer_secret(&peer.device_id, Some(&settings)) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    crate::port_tunnel::remote::accept(settings, peer, secret, request).await
 }
 
 fn json_err(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
