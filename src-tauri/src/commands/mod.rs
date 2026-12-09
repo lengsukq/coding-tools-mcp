@@ -66,10 +66,10 @@ pub use tool_audit::{
 };
 pub use ui_memory::{get_webview_memory_sample, recreate_ui_webview};
 pub use upstream_mcp::{
-    delete_upstream_mcp_server, get_upstream_mcp_overview, import_upstream_mcp_candidates,
-    list_upstream_mcp_takeover_backups, parse_upstream_mcp_json, preview_upstream_mcp_takeover,
-    restore_upstream_mcp_takeover_backup, save_upstream_mcp_server,
-    scan_local_upstream_mcp_clients, set_upstream_mcp_global_settings,
+    configure_local_harness, delete_upstream_mcp_server, detect_local_harnesses,
+    get_upstream_mcp_overview, import_upstream_mcp_candidates, list_upstream_mcp_takeover_backups,
+    parse_upstream_mcp_json, preview_upstream_mcp_takeover, restore_upstream_mcp_takeover_backup,
+    save_upstream_mcp_server, scan_local_upstream_mcp_clients, set_upstream_mcp_global_settings,
     set_upstream_mcp_server_enabled, set_upstream_mcp_server_mode, sync_all_upstream_mcp_servers,
     test_and_sync_upstream_mcp_server, update_upstream_mcp_disabled_tools,
 };
@@ -79,5 +79,5 @@ pub use workspace::{
     create_session_review_url, create_workspace, create_workspace_review_url, delete_workspace,
     delete_workspace_review, detect_installed_ides, get_workspace_activity_metrics,
     get_workspace_git_summary, issue_workspace_review_url, list_workspace_reviews, list_workspaces,
-    open_workspace_directory, open_workspace_in_ide, update_workspace,
+    open_workspace_directory, open_workspace_in_ide, open_workspace_terminal, update_workspace,
 };

@@ -6,6 +6,7 @@ import BaseButton from "../ui/BaseButton.vue";
 import GlassCard from "../ui/GlassCard.vue";
 import StatusPill from "../ui/StatusPill.vue";
 import EmptyState from "../ui/EmptyState.vue";
+import { useClipboard } from "$lib/composables/use-clipboard";
 import {
   getCachedDetectedIdes,
   getCachedWorkspaceActivityMetrics,
@@ -53,6 +54,8 @@ const changes = computed(() =>
   git.value ? (git.value.available ? git.value.changedFiles : 0) + git.value.subRepositories.reduce((n, r) => n + r.changedFiles, 0) : null,
 );
 const pending = computed(() => [...(planning.value?.plans ?? []), ...(planning.value?.goals ?? [])].filter((i) => i.status === "awaiting_acceptance"));
+const { copyText } = useClipboard(1600);
+const projectPrompt = computed(() => `请通过 Coding Tools MCP 进入工作区 ${props.profile.name}（workspace_id: ${props.workspaceId}），先查看项目结构和 Git 状态，不要直接修改文件，等待我的下一步任务。`);
 
 async function openIde(id: string) {
   try {
@@ -85,6 +88,18 @@ onMounted(() => {
       <BaseButton variant="secondary" size="sm" @click="refresh">重试</BaseButton>
     </div>
 
+    <GlassCard>
+      <div class="ui-section-heading">
+        <div><h2>开始开发</h2><p>在已连接的 AI 客户端中选择此项目，直接描述你的需求。</p></div>
+      </div>
+      <p class="text-xs text-[var(--ui-text-secondary)]">当前权限：{{ effectivePermission === "trusted" ? "可信命令" : effectivePermission === "dangerous" ? "全命令权限（工作区）" : effectivePermission === "safe" ? "安全受限" : "待确认" }} · 原生进程执行</p>
+      <div class="mt-3 flex flex-wrap gap-2">
+        <BaseButton size="sm" @click="copyText(projectPrompt, { key: 'project-prompt', label: '项目接入提示词' })">复制项目提示词</BaseButton>
+        <BaseButton size="sm" variant="secondary" @click="router.push('/settings/connection')">连接 AI 客户端</BaseButton>
+        <BaseButton size="sm" variant="secondary" @click="emit('navigate', 'changes')">查看代码变更</BaseButton>
+      </div>
+    </GlassCard>
+
     <GlassCard v-if="pending.length || planning?.execution.last_error">
       <div class="ui-section-heading">
         <div>
@@ -115,7 +130,7 @@ onMounted(() => {
       </div>
     </GlassCard>
 
-    <GlassCard variant="focal">
+    <GlassCard v-if="focus.plan || focus.goal || planning?.execution.state === 'blocked' || planning?.execution.state === 'failed'" variant="focal">
       <div class="ui-section-heading">
         <div class="inline-flex items-center gap-2">
           <span class="grid h-7 w-7 place-items-center rounded-full bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]">
@@ -239,10 +254,12 @@ onMounted(() => {
             <h2>执行策略概览</h2>
             <p>当前生效的权限与记录模式。</p>
           </div>
-          <BaseButton variant="secondary" size="sm" @click="emit('navigate', 'settings')">调整配置</BaseButton>
+          <BaseButton variant="secondary" size="sm" @click="router.push({ path: `/workspace/${workspaceId}/settings`, query: { panel: 'policy' } })">调整配置</BaseButton>
         </div>
         <p v-if="globalQuery.error || globalQuery.stale" class="ui-muted mb-2">全局运行摘要待更新。</p>
-        <div class="policy-overview-grid">
+        <details class="ui-disclosure">
+          <summary>查看详细执行策略</summary>
+          <div class="ui-disclosure-body policy-overview-grid">
           <div class="ui-data-row text-sm">
             <span class="text-[var(--ui-text-secondary)]">全局 MCP 服务</span>
             <StatusPill :status="globalQuery.error || globalQuery.stale ? 'unknown' : mcp?.state" />
@@ -267,8 +284,9 @@ onMounted(() => {
             <span class="text-[var(--ui-text-secondary)]">开发历史记录</span>
             <strong class="font-medium">{{ profile.runtime.history_recording === false ? "关闭" : "开启" }}</strong>
           </div>
-        </div>
-        <p class="ui-muted mt-3.5 leading-relaxed">验证记录是 AI 提交的执行证据，请结合代码 Diff 与验收条件完成最终判断。</p>
+          </div>
+          <p class="ui-muted mt-3.5 leading-relaxed">验证记录是 AI 提交的执行证据，请结合代码 Diff 与验收条件完成最终判断。</p>
+        </details>
       </GlassCard>
     </div>
 

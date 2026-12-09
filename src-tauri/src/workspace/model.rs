@@ -298,6 +298,9 @@ mod tests {
     fn new_workspace_defaults_to_compact_agent_workflow() {
         let profile = WorkspaceProfile::new("/tmp/compact-default".into(), None);
         assert_eq!(profile.runtime.tool_profile, "compact");
+        assert_eq!(profile.runtime.permission_mode, "trusted");
+        assert!(profile.runtime.inherit_global_execution_policy);
+        assert!(profile.runtime.workspace_local_entries);
         assert!(profile.runtime.history_recording);
         assert!(!profile.runtime.allow_high_risk_writes);
     }

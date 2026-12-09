@@ -5,6 +5,7 @@ import GlassCard from "$src/components/ui/GlassCard.vue";
 import StatusPill from "$src/components/ui/StatusPill.vue";
 import type { GatewayHealthItemDto } from "$lib/api/global-gateway";
 import { connectionHealthPresentation } from "$lib/ui-model";
+import { isActionableHealthFailure } from "$lib/ui-model";
 
 const props = defineProps<{
   health: GatewayHealthItemDto[];
@@ -24,6 +25,13 @@ const emit = defineEmits<{
 
 function shouldOfferTunnelRecovery(item: GatewayHealthItemDto) {
   return props.canForceRestartCloudflare && item.label.includes("公网") && !item.ok;
+}
+
+function recoveryHint(item: GatewayHealthItemDto) {
+  if (!isActionableHealthFailure(item)) return "";
+  if (/HTTP (401|403)\b/.test(item.detail)) return "服务有响应，但当前请求未获授权；检查客户端认证方式和凭据。";
+  if (item.label.includes("公网")) return "外部客户端可能无法访问。若需要网页接入，请确认公网地址与隧道状态；仅本机使用时无需公网。";
+  return "本机服务可能尚未启动或端口无法访问。返回第一步查看服务状态，再重新检查。";
 }
 </script>
 
@@ -56,7 +64,11 @@ function shouldOfferTunnelRecovery(item: GatewayHealthItemDto) {
               :label="connectionHealthPresentation(item).label"
             />
           </div>
-          <p class="mt-1 break-all text-xs leading-5 text-[var(--ui-text-muted)]">{{ item.detail }}</p>
+          <p v-if="recoveryHint(item)" class="mt-1 text-xs leading-5 text-[var(--ui-text-secondary)]">{{ recoveryHint(item) }}</p>
+          <details class="mt-1 text-xs text-[var(--ui-text-muted)]">
+            <summary class="cursor-pointer">技术详情</summary>
+            <p class="mt-1 break-all leading-5">{{ item.detail }}</p>
+          </details>
         </div>
         <BaseButton
           v-if="shouldOfferTunnelRecovery(item)"

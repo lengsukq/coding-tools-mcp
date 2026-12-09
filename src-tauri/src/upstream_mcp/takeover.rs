@@ -22,6 +22,193 @@ use super::model::{unix_time_ms, SelfLoopContext};
 pub const DEFAULT_INJECTED_SERVER_KEY: &str = "coding-tools";
 const MAX_KEPT_BACKUPS: usize = 40;
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalHarnessPlan {
+    pub source_client: String,
+    pub source_label: String,
+    pub display_path: String,
+    pub already_configured: bool,
+    pub entry_preview: String,
+    pub revision: String,
+    pub warning: Option<String>,
+}
+
+// Additive setup only: do not import, delete or replace any existing MCP entry.
+fn local_harness_plan(
+    home: &Path,
+    client_id: &str,
+    settings: &AppSettings,
+    stdio_bin: &Path,
+) -> Result<(LocalHarnessPlan, Vec<u8>, PathBuf), String> {
+    use sha2::{Digest, Sha256};
+    let (label, path) = resolve_client_config_path(home, client_id)
+        .ok_or_else(|| "不支持的 AI 客户端".to_string())?;
+    if !path.is_file() {
+        return Err("尚未找到客户端配置文件".into());
+    }
+    let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    if metadata.len() > 8 * 1024 * 1024 {
+        return Err("配置文件超过自动配置大小上限，请手动接入".into());
+    }
+    let raw = fs::read(&path).map_err(|e| e.to_string())?;
+    let content = std::str::from_utf8(&raw).map_err(|e| e.to_string())?;
+    let endpoint = format!(
+        "http://127.0.0.1:{}/mcp",
+        settings.global_gateway.local_port
+    );
+    let (mode, mut warning) =
+        resolve_client_connect_mode(client_id, TakeoverConnectMode::Auto, settings);
+    if metadata.file_type().is_symlink() {
+        warning = Some("配置文件为符号链接，请手动接入以保留原有链接。".into());
+    }
+    let already_configured = find_existing_self_key(
+        client_id,
+        content,
+        &SelfLoopContext::from_settings(settings),
+    )
+    .is_some();
+    // Refuse ambiguous reserved names instead of replacing another server.
+    if !already_configured && content.contains(DEFAULT_INJECTED_SERVER_KEY) {
+        warning = Some("已有同名或相似配置，请先手动检查，避免覆盖现有服务。".into());
+    }
+    if client_id == "codex" {
+        match content.parse::<toml::Table>() {
+            Ok(table) if table.get("mcp_servers").is_none_or(toml::Value::is_table) => {}
+            _ => warning = Some("TOML 配置无法安全解析，请手动接入。".into()),
+        }
+    } else {
+        match serde_json::from_str::<Value>(content) {
+            Ok(value)
+                if value.is_object()
+                    && value
+                        .get(json_container_key(client_id))
+                        .is_none_or(Value::is_object) => {}
+            _ => warning = Some("配置文件无法安全解析，请使用手动接入。".into()),
+        }
+    }
+    let entry_preview = format_entry_preview(
+        client_id,
+        DEFAULT_INJECTED_SERVER_KEY,
+        mode,
+        &endpoint,
+        stdio_bin,
+    );
+    let mut digest = Sha256::new();
+    digest.update(&raw);
+    digest.update(entry_preview.as_bytes());
+    digest.update(settings.global_mcp_auth_type.as_bytes());
+    digest.update([u8::from(settings.allow_local_noauth)]);
+    Ok((
+        LocalHarnessPlan {
+            source_client: client_id.into(),
+            source_label: label.into(),
+            display_path: display_home_path(home, &path),
+            already_configured,
+            entry_preview,
+            revision: format!("{:x}", digest.finalize()),
+            warning,
+        },
+        raw,
+        path,
+    ))
+}
+
+pub fn detect_local_harnesses(
+    home: &Path,
+    settings: &AppSettings,
+    stdio_bin: &Path,
+) -> Vec<LocalHarnessPlan> {
+    let mut ids = vec!["codex"];
+    ids.extend(
+        local_json_client_sources(home)
+            .into_iter()
+            .map(|(id, _, _)| id),
+    );
+    ids.into_iter()
+        .filter_map(|id| {
+            local_harness_plan(home, id, settings, stdio_bin)
+                .ok()
+                .map(|(plan, _, _)| plan)
+        })
+        .collect()
+}
+
+pub fn configure_local_harness(
+    home: &Path,
+    backup_dir: &Path,
+    client_id: &str,
+    expected_revision: &str,
+    settings: &AppSettings,
+    stdio_bin: &Path,
+) -> Result<HarnessTakeoverAppliedDto, String> {
+    let (plan, original, path) = local_harness_plan(home, client_id, settings, stdio_bin)?;
+    if plan.revision != expected_revision {
+        return Err("配置或连接方式已变化，请重新检测并确认。".into());
+    }
+    if plan.already_configured {
+        return Err("该客户端已有 Coding Tools MCP 配置，无需重复添加。".into());
+    }
+    if let Some(warning) = plan.warning {
+        return Err(warning);
+    }
+    let (mode, _) = resolve_client_connect_mode(client_id, TakeoverConnectMode::Auto, settings);
+    if mode == ResolvedConnectMode::Stdio {
+        ensure_local_stdio_bridge_ready(settings)?;
+    }
+    let endpoint = format!(
+        "http://127.0.0.1:{}/mcp",
+        settings.global_gateway.local_port
+    );
+    let raw = std::str::from_utf8(&original).map_err(|e| e.to_string())?;
+    let rewritten = if client_id == "codex" {
+        // Append only; preserve all existing bytes and comments.
+        let next = format!("{}\n\n{}\n", raw, plan.entry_preview);
+        next.parse::<toml::Table>()
+            .map_err(|_| "无法安全追加 MCP 配置，请手动接入。".to_string())?;
+        next
+    } else {
+        rewrite_json_client_config(JsonRewriteSpec {
+            client_id,
+            raw,
+            removed_keys: &[],
+            injected_key: DEFAULT_INJECTED_SERVER_KEY,
+            already_has_self: false,
+            mode,
+            endpoint: &endpoint,
+            stdio_bin,
+        })?
+    };
+    if fs::read(&path).map_err(|e| e.to_string())? != original {
+        return Err("配置文件已被其他程序修改，请重新检测。".into());
+    }
+    let record = create_backup_snapshot(TakeoverBackupInput {
+        backup_dir,
+        home,
+        source_client: client_id,
+        source_label: &plan.source_label,
+        target_path: &path,
+        original_bytes: &original,
+        removed_keys: &[],
+        injected_key: DEFAULT_INJECTED_SERVER_KEY,
+        effective_mode: mode,
+    })
+    .map_err(|e| e.to_string())?;
+    if fs::read(&path).map_err(|e| e.to_string())? != original {
+        return Err("配置文件已变化，未写入新配置。".into());
+    }
+    atomic_write_bytes(&path, rewritten.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(HarnessTakeoverAppliedDto {
+        backup_id: record.id,
+        source_client: client_id.into(),
+        source_label: plan.source_label,
+        display_path: plan.display_path,
+        effective_mode: mode,
+        removed_keys: vec![],
+        injected_key: DEFAULT_INJECTED_SERVER_KEY.into(),
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TakeoverConnectMode {
@@ -559,7 +746,17 @@ fn create_backup_snapshot(
     let id = format!("bk-{now_ms}-{short_id}");
     let backup_file = format!("{source_client}-{id}.bak");
     let backup_path = backup_dir.join(&backup_file);
-    fs::write(&backup_path, original_bytes)?;
+    {
+        use std::io::Write;
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(&backup_path)?.write_all(original_bytes)?;
+    }
 
     let record = HarnessTakeoverBackupRecord {
         id,
@@ -891,6 +1088,85 @@ fn find_existing_self_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn additive_setup_preserves_existing_services_and_restores_exact_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let backups = temp.path().join("backups");
+        let config = home.join(".codex/config.toml");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let original = b"# preserve this comment\nmodel = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"uvx\"\n";
+        fs::write(&config, original).unwrap();
+        let mut settings = AppSettings::default();
+        settings.allow_local_noauth = true;
+        let bin = home.join("coding-tools-mcp");
+        let plans = detect_local_harnesses(&home, &settings, &bin);
+        assert_eq!(plans.len(), 1);
+        assert!(plans[0].warning.is_none());
+        let applied = configure_local_harness(
+            &home,
+            &backups,
+            "codex",
+            &plans[0].revision,
+            &settings,
+            &bin,
+        )
+        .unwrap();
+        let bytes = fs::read(&config).unwrap();
+        assert!(bytes.starts_with(original));
+        assert!(String::from_utf8_lossy(&bytes).contains("[mcp_servers.coding-tools]"));
+        assert!(configure_local_harness(
+            &home,
+            &backups,
+            "codex",
+            &plans[0].revision,
+            &settings,
+            &bin
+        )
+        .is_err());
+        restore_takeover_backup_at(&home, &backups, &applied.backup_id).unwrap();
+        assert_eq!(fs::read(&config).unwrap(), original);
+    }
+
+    #[test]
+    fn additive_setup_rejects_stale_preview_and_reserved_name_collision() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let backups = temp.path().join("backups");
+        let config = home.join(".cursor/mcp.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(&config, r#"{"mcpServers":{"other":{"command":"uvx"}}}"#).unwrap();
+        let mut settings = AppSettings::default();
+        settings.allow_local_noauth = true;
+        let bin = home.join("coding-tools-mcp");
+        let plans = detect_local_harnesses(&home, &settings, &bin);
+        assert_eq!(plans.len(), 1);
+        let changed = r#"{"mcpServers":{"coding-tools":{"command":"another-server"}}}"#;
+        fs::write(&config, changed).unwrap();
+        assert!(configure_local_harness(
+            &home,
+            &backups,
+            "cursor",
+            &plans[0].revision,
+            &settings,
+            &bin
+        )
+        .is_err());
+        let plans = detect_local_harnesses(&home, &settings, &bin);
+        assert!(plans[0].warning.is_some());
+        assert!(configure_local_harness(
+            &home,
+            &backups,
+            "cursor",
+            &plans[0].revision,
+            &settings,
+            &bin
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(&config).unwrap(), changed);
+        assert!(!backups.exists());
+    }
 
     #[test]
     fn rewrites_codex_toml_losslessly_and_restores_exact_original() {

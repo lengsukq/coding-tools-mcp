@@ -13,8 +13,10 @@ mod crud;
 mod git;
 mod ide;
 mod reviews;
+mod terminal;
 
 pub use crud::*;
 pub use git::*;
 pub use ide::*;
 pub use reviews::*;
+pub use terminal::*;

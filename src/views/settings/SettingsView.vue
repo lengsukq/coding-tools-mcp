@@ -4,6 +4,8 @@ import { useRoute, useRouter } from "vue-router";
 import {
   Bot,
   Boxes,
+  ChevronDown,
+  ChevronRight,
   Globe2,
   Info,
   KeyRound,
@@ -26,6 +28,7 @@ import GatewaySettingsView from "./GatewaySettingsView.vue";
 import {
   SETTINGS_SIDEBAR_GROUPS,
   resolveActiveSettingsItemId,
+  settingsNavigationGroups,
   type SettingsNavItem,
 } from "$lib/global-search";
 
@@ -40,6 +43,7 @@ const SoftwareSettingsView = defineAsyncComponent(() => import("./SoftwareSettin
 const route = useRoute();
 const router = useRouter();
 const filterQuery = ref("");
+const showAdvanced = ref(false);
 
 const section = computed(() => String(route.params.section ?? "general"));
 const panel = computed(() => (route.query.panel ? String(route.query.panel) : undefined));
@@ -69,19 +73,7 @@ const activeViewGroup = computed(() => {
   }
 });
 
-const filteredGroups = computed(() => {
-  const q = filterQuery.value.trim().toLowerCase();
-  if (!q) return SETTINGS_SIDEBAR_GROUPS;
-  return SETTINGS_SIDEBAR_GROUPS.map((group) => ({
-    group: group.group,
-    items: group.items.filter(
-      (item) =>
-        item.label.toLowerCase().includes(q) ||
-        item.subtitle.toLowerCase().includes(q) ||
-        item.keywords.some((kw) => kw.toLowerCase().includes(q)),
-    ),
-  })).filter((g) => g.items.length > 0);
-});
+const filteredGroups = computed(() => settingsNavigationGroups(showAdvanced.value, activeItemId.value, filterQuery.value));
 
 const currentItem = computed<SettingsNavItem>(() => {
   for (const group of SETTINGS_SIDEBAR_GROUPS) {
@@ -151,7 +143,7 @@ function itemIcon(id: string) {
         <aside class="ui-subnav-rail" aria-label="设置分类导航">
           <div class="px-2 pb-1.5">
             <h1 class="text-[14px] font-semibold tracking-tight text-[var(--ui-text)]">应用设置</h1>
-            <p class="mt-0.5 text-[11px] text-[var(--ui-text-muted)]">独立子页 · 保存即热更新</p>
+            <p class="mt-0.5 text-[11px] text-[var(--ui-text-muted)]">常用设置优先，高级配置按需展开</p>
           </div>
 
           <div class="relative mb-2 px-1">
@@ -193,6 +185,16 @@ function itemIcon(id: string) {
                 <span class="truncate">{{ item.label }}</span>
               </button>
             </div>
+            <button
+              v-if="!filterQuery.trim()"
+              type="button"
+              class="ui-subnav-item mt-2 border-t border-[var(--ui-line)]"
+              :aria-expanded="showAdvanced"
+              @click="showAdvanced = !showAdvanced"
+            >
+              <ChevronDown v-if="showAdvanced" :size="14" /><ChevronRight v-else :size="14" />
+              <span>{{ showAdvanced ? "收起高级设置" : "展开高级设置" }}</span>
+            </button>
           </div>
         </aside>
 
@@ -207,7 +209,7 @@ function itemIcon(id: string) {
           </header>
 
           <div :key="activeViewGroup" class="ui-stack animate-fade-in-up">
-            <GatewaySettingsView v-if="activeViewGroup === 'gateway'" :panel="activeItemId === 'gemini' ? 'gemini' : 'gateway'" />
+            <GatewaySettingsView v-if="activeViewGroup === 'gateway'" :panel="activeItemId === 'gemini' ? 'gemini' : 'gateway'" :show-health="panel === 'health'" />
             <UpstreamMcpSettingsView v-else-if="activeViewGroup === 'upstream-mcp'" />
             <LanPeersSettingsView v-else-if="activeViewGroup === 'lan'" :panel="activeItemId === 'lan-peers' ? 'lan-peers' : 'lan'" />
             <ComputerSettingsView v-else-if="activeViewGroup === 'computer'" :panel="activeItemId === 'computer-audit' ? 'audit' : 'control'" />

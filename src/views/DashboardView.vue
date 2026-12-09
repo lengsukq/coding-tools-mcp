@@ -8,6 +8,7 @@ import GlassCard from "$src/components/ui/GlassCard.vue";
 import PageHeader from "$src/components/ui/PageHeader.vue";
 import PageShell from "$src/components/ui/PageShell.vue";
 import DashboardFocusPane from "$src/components/dashboard/DashboardFocusPane.vue";
+import QuickStartGuide from "$src/components/dashboard/QuickStartGuide.vue";
 import DashboardPreferencesPopover from "$src/components/dashboard/DashboardPreferencesPopover.vue";
 import DashboardUsagePane from "$src/components/dashboard/DashboardUsagePane.vue";
 import DashboardWorkspacesPane from "$src/components/dashboard/DashboardWorkspacesPane.vue";
@@ -50,7 +51,7 @@ const router = useRouter();
 const { copyText } = useClipboard(1600);
 const lastId = ref("");
 const preferencesOpen = ref(false);
-const activePane = ref<DashboardPane>("focus");
+const activePane = ref<DashboardPane>("workspaces");
 const workspaceLayout = ref<"cards" | "table">("cards");
 const workspaceSearch = ref("");
 const workspaceScope = ref<"all" | "pinned" | "changed">("all");
@@ -302,6 +303,7 @@ watch(analyticsOpen, open => {
 
 onMounted(() => {
   loadDashboardPreferences();
+  if (!visible("workspaces")) selectPane("focus");
   void getLastWorkspaceId()
     .then((id) => {
       lastId.value = id;
@@ -321,7 +323,7 @@ onUnmounted(() => {
 <template>
   <section class="page-scroll" :data-density="dashboardPreferences.density">
     <PageShell>
-      <PageHeader kicker="AI 开发工作台" title="今天的开发工作" description="按左侧专题快速切换视图，优先处理待验收与阻塞事项。">
+      <PageHeader kicker="AI 开发工作台" title="工作台" description="添加项目、连接 AI，开始开发。">
         <template #actions>
           <BaseButton variant="secondary" size="sm" @click="refresh">
             <RefreshCw :size="14" />
@@ -338,11 +340,13 @@ onUnmounted(() => {
         </template>
       </PageHeader>
 
+      <QuickStartGuide @add-workspace="addWorkspace" @open-connection="router.push('/settings/connection')" />
+
       <div class="ui-subnav-layout">
         <!-- Left Secondary Dashboard View Rail -->
         <aside class="ui-subnav-rail" aria-label="工作台总览分区">
           <div class="ui-subnav-group">
-            <div class="ui-subnav-group__title">工作台分区</div>
+            <div class="ui-subnav-group__title">开发工作</div>
             <button
               type="button"
               class="ui-subnav-item"
@@ -350,7 +354,7 @@ onUnmounted(() => {
               @click="selectPane('focus')"
             >
               <Sparkles :size="15" class="shrink-0" />
-              <span class="flex-1 truncate">焦点与待处理</span>
+              <span class="flex-1 truncate">任务与待处理</span>
               <span
                 v-if="attentionTotal > 0"
                 class="rounded-full bg-[var(--ui-warning-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-[var(--ui-warning)]"
@@ -367,7 +371,7 @@ onUnmounted(() => {
               @click="selectPane('workspaces')"
             >
               <FolderGit2 :size="15" class="shrink-0" />
-              <span class="flex-1 truncate">全部工作区</span>
+              <span class="flex-1 truncate">我的项目</span>
               <span class="rounded-full bg-[var(--ui-surface-subtle)] px-1.5 py-0.5 text-[10.5px] tabular-nums text-[var(--ui-text-muted)]">
                 {{ ordered.length }}
               </span>
@@ -392,7 +396,7 @@ onUnmounted(() => {
               @click="selectPane('usage')"
             >
               <Activity :size="15" class="shrink-0" />
-              <span class="flex-1 truncate">传输用量分析</span>
+              <span class="flex-1 truncate">用量统计</span>
             </button>
           </div>
 

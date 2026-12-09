@@ -11,6 +11,8 @@ import UnsavedChangesDialog from "./components/UnsavedChangesDialog.vue";
 import { confirmUnsavedChanges } from "$lib/unsaved-changes";
 import ToastHost from "$src/components/ToastHost.vue";
 import WorkspaceNavItem from "$src/components/WorkspaceNavItem.vue";
+import WelcomeGuide from "$src/components/dashboard/WelcomeGuide.vue";
+import { persistOnboardingState, readOnboardingState, shouldShowWelcome } from "$lib/onboarding";
 import {
   createWorkspace,
   getRuntimeStatus,
@@ -44,6 +46,22 @@ const workspaceFilter = ref("");
 const globalSearchOpen = ref(false);
 const globalSearchQuery = ref("");
 const canCompact = isMacPlatform;
+const welcomeOpen = ref(false);
+const welcomeBusy = ref(false);
+
+function dismissWelcome() {
+  welcomeOpen.value = false;
+  persistOnboardingState("deferred");
+}
+async function addFirstWorkspace() {
+  if (welcomeBusy.value) return;
+  welcomeBusy.value = true;
+  try { await addWorkspace(true); } finally { welcomeBusy.value = false; }
+}
+function continueWelcome() {
+  dismissWelcome();
+  void router.push("/settings/connection");
+}
 
 const sidebarWorkspaces = computed(() => {
   const orderedIds = sortWorkspaceIds(
@@ -68,7 +86,9 @@ const filteredSearchEntries = computed(() =>
     : [],
 );
 
-const settingsActive = computed(() => route.path.startsWith("/settings"));
+const connectionActive = computed(() => route.path === "/settings/connection" && (!route.query.panel || ["gateway", "gemini", "health"].includes(String(route.query.panel))));
+const devicesActive = computed(() => route.path === "/settings/connection" && ["lan", "lan-peers"].includes(String(route.query.panel)));
+const settingsActive = computed(() => route.path.startsWith("/settings") && !connectionActive.value && !devicesActive.value);
 const dashboardActive = computed(() => route.path === "/");
 const auditActive = computed(() => route.path === "/audit");
 
@@ -101,13 +121,13 @@ async function compactUi() {
   }
 }
 
-async function addWorkspace() {
+async function addWorkspace(stayInGuide = false) {
   try {
     const selected = await open({ directory: true, multiple: false });
     if (!selected || Array.isArray(selected)) return;
     const profile = await createWorkspace(selected);
     await refreshWorkspaces();
-    await router.push(`/workspace/${profile.id}`);
+    if (!stayInGuide) await router.push(`/workspace/${profile.id}`);
   } catch (error) {
     showToast(String(error), {
       title: "添加工作区失败",
@@ -196,6 +216,9 @@ onMounted(() => {
     }
     try {
       await refreshWorkspaces();
+      if (shouldShowWelcome(readOnboardingState(), workspaces.value.length, true)) {
+        welcomeOpen.value = true;
+      }
     } catch (error) {
       showToast(String(error), { title: "加载工作区失败", kind: "error" });
     }
@@ -219,12 +242,16 @@ onUnmounted(() => {
       v-model:workspace-filter="workspaceFilter"
       :dashboard-active="dashboardActive"
       :settings-active="settingsActive"
+      :connection-active="connectionActive"
+      :devices-active="devicesActive"
       :audit-active="auditActive"
       @open-dashboard="router.push('/')"
       @open-audit="router.push('/audit')"
       @open-search="openGlobalSearch()"
-      @add-workspace="addWorkspace"
-      @open-settings="router.push('/settings/connection')"
+      @add-workspace="addWorkspace()"
+      @open-settings="router.push('/settings/general')"
+      @open-connection="router.push('/settings/connection')"
+      @open-devices="router.push('/settings/connection?panel=lan-peers')"
       @open-health="router.push({ path: '/settings/connection', query: { panel: 'health' } })"
       @compact-ui="compactUi"
     >
@@ -269,6 +296,7 @@ onUnmounted(() => {
       @select="handleSelectSearchEntry"
     />
     <ToastHost />
+    <WelcomeGuide :open="welcomeOpen" :busy="welcomeBusy" @add="addFirstWorkspace" @connect="continueWelcome" @close="dismissWelcome" />
     <UnsavedChangesDialog />
     <CloseConfirmDialog v-model:open="closeConfirmOpen" />
   </div>

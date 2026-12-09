@@ -259,6 +259,24 @@ export function scanLocalUpstreamMcpClients(): Promise<ImportedUpstreamCandidate
   return invoke<ImportedUpstreamCandidate[]>("scan_local_upstream_mcp_clients");
 }
 
+export interface LocalHarnessPlan {
+  sourceClient: string;
+  sourceLabel: string;
+  displayPath: string;
+  alreadyConfigured: boolean;
+  entryPreview: string;
+  revision: string;
+  warning: string | null;
+}
+
+export function detectLocalHarnesses(): Promise<LocalHarnessPlan[]> {
+  return invoke<LocalHarnessPlan[]>("detect_local_harnesses");
+}
+
+export function configureLocalHarness(clientId: string, expectedRevision: string): Promise<HarnessTakeoverAppliedDto> {
+  return invoke<HarnessTakeoverAppliedDto>("configure_local_harness", { clientId, expectedRevision });
+}
+
 export function parseUpstreamMcpJson(rawJson: string): Promise<ImportedUpstreamCandidate[]> {
   return invoke<ImportedUpstreamCandidate[]>("parse_upstream_mcp_json", { rawJson });
 }

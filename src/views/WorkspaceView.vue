@@ -4,6 +4,8 @@ import { useRoute, useRouter } from "vue-router";
 import {
   Activity,
   Bot,
+  ChevronDown,
+  ChevronRight,
   FolderCog,
   GitPullRequestDraft,
   History,
@@ -24,6 +26,7 @@ import {
   listWorkspaces,
   deleteWorkspace,
   openWorkspaceDirectory,
+  openWorkspaceTerminal,
   updateWorkspace,
 } from "$lib/api/workspaces";
 import { useClipboard } from "$lib/composables/use-clipboard";
@@ -38,7 +41,7 @@ import {
   type RuntimePolicyDraft,
   type WorkspaceTab,
 } from "$lib/workspace-page";
-import { WORKSPACE_SIDEBAR_GROUPS, type WorkspaceSubNavItem } from "$lib/global-search";
+import { workspaceNavigationGroups, type WorkspaceSubNavItem } from "$lib/global-search";
 import type { WorkspaceProfile } from "$lib/types";
 
 const WorkspacePlanning = defineAsyncComponent(() => import("../components/workspace/WorkspacePlanning.vue"));
@@ -61,6 +64,8 @@ const settingsPanel = computed<"project" | "policy" | "context">(() => {
   const p = String(route.query.panel ?? "project");
   return p === "policy" || p === "context" ? p : "project";
 });
+const showAdvanced = ref(false);
+const navGroups = computed(() => workspaceNavigationGroups(showAdvanced.value, activeSubItemId.value));
 
 const activeSubItemId = computed(() => {
   if (activeTab.value !== "settings") return activeTab.value;
@@ -69,6 +74,14 @@ const activeSubItemId = computed(() => {
 
 function navigate(tab: WorkspaceTab) {
   void router.push(`/workspace/${workspaceId.value}/${tab}`);
+}
+
+async function revealTerminal() {
+  try {
+    await openWorkspaceTerminal(workspaceId.value);
+  } catch (error) {
+    showToast(String(error), { title: "打开本机终端失败", kind: "error" });
+  }
 }
 
 function selectSubItem(item: WorkspaceSubNavItem) {
@@ -263,13 +276,14 @@ onBeforeUnmount(() => {
         :path-copied="pathCopied"
         @reveal-directory="revealDirectory"
         @copy-path="copyPath"
+        @open-terminal="revealTerminal"
       />
 
       <div class="workspace-shell pt-4">
         <div class="ui-subnav-layout">
           <!-- Left Secondary Workspace Navigation Rail -->
           <aside class="ui-subnav-rail" aria-label="工作区子页面导航">
-            <div v-for="group in WORKSPACE_SIDEBAR_GROUPS" :key="group.group" class="ui-subnav-group">
+            <div v-for="group in navGroups" :key="group.group" class="ui-subnav-group">
               <div class="ui-subnav-group__title">{{ group.group }}</div>
               <button
                 v-for="item in group.items"
@@ -284,6 +298,10 @@ onBeforeUnmount(() => {
                 <span class="truncate">{{ item.label }}</span>
               </button>
             </div>
+            <button type="button" class="ui-subnav-item" :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">
+              <ChevronDown v-if="showAdvanced" :size="15" /><ChevronRight v-else :size="15" />
+              <span>{{ showAdvanced ? "收起高级功能" : "更多功能" }}</span>
+            </button>
           </aside>
 
           <!-- Focused Single-Topic Stage -->

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, watch } from "vue";
+import { reactive, ref, watch } from "vue";
 import KeyValueSecretEditor from "$src/components/settings/KeyValueSecretEditor.vue";
 import BaseButton from "$src/components/ui/BaseButton.vue";
 import ModalDialog from "$src/components/ui/ModalDialog.vue";
@@ -26,6 +26,7 @@ const emit = defineEmits<{
 }>();
 
 const form = reactive<UpstreamServerDraft>(createEmptyUpstreamDraft());
+const advanced = ref(false);
 
 const TRANSPORT_ITEMS = [
   { value: "stdio", label: "Stdio 本地进程" },
@@ -42,6 +43,7 @@ watch(
   () => [props.open, props.initialDraft] as const,
   ([open, source]) => {
     if (!open) return;
+    advanced.value = false;
     Object.assign(form, {
       ...source,
       envRows: source.envRows.map((r) => ({ ...r })),
@@ -109,7 +111,8 @@ function handleSubmit() {
         :disabled="saving"
       />
 
-      <div class="space-y-1.5">
+      <BaseButton variant="ghost" size="sm" :aria-expanded="advanced" @click="advanced = !advanced">{{ advanced ? "收起高级选项" : "高级选项（工具模式、工作目录、超时）" }}</BaseButton>
+      <div v-if="advanced" class="space-y-1.5">
         <span class="block text-xs font-medium text-[var(--ui-text-secondary)]">暴露模式</span>
         <SegmentedControl
           :items="EXPOSE_ITEMS"
@@ -148,6 +151,7 @@ function handleSubmit() {
           :disabled="saving"
         />
         <TextField
+          v-if="advanced"
           v-model="form.cwd"
           label="工作目录（可选）"
           placeholder="留空则使用默认目录"
@@ -198,6 +202,7 @@ function handleSubmit() {
         </div>
 
         <ToggleSwitch
+          v-if="advanced"
           v-model="form.useProxy"
           label="使用全局网络代理"
           description="访问海外或受限远程 MCP 时，遵循「网络与工具组件 → 网络代理」配置"
@@ -216,7 +221,7 @@ function handleSubmit() {
         />
       </template>
 
-      <div class="grid gap-3 sm:grid-cols-2">
+      <div v-if="advanced" class="grid gap-3 sm:grid-cols-2">
         <TextField
           v-model="form.callTimeoutSecs"
           type="number"

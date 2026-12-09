@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Check, Copy, FolderGit2, FolderOpen } from "@lucide/vue";
+import { Check, Copy, FolderGit2, FolderOpen, TerminalSquare } from "@lucide/vue";
 import BaseButton from "$src/components/ui/BaseButton.vue";
 import type { WorkspaceProfile } from "$lib/types";
 
@@ -11,6 +11,7 @@ defineProps<{
 defineEmits<{
   revealDirectory: [];
   copyPath: [];
+  openTerminal: [];
 }>();
 </script>
 
@@ -34,6 +35,10 @@ defineEmits<{
         </div>
 
         <div class="flex shrink-0 flex-wrap items-center gap-2">
+          <BaseButton size="sm" @click="$emit('openTerminal')">
+            <TerminalSquare :size="14" />
+            <span>打开本机终端</span>
+          </BaseButton>
           <BaseButton variant="secondary" size="sm" @click="$emit('revealDirectory')">
             <FolderOpen :size="14" />
             <span>打开目录</span>

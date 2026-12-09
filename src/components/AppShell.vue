@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Activity, ClipboardList, LayoutDashboard, Menu, Minimize2, Plus, Search, Settings, X } from "@lucide/vue";
+import { Activity, ClipboardList, LayoutDashboard, Menu, Minimize2, Monitor, PlugZap, Plus, Search, Settings, X } from "@lucide/vue";
 import appIcon from "$src/assets/app-icon.png";
 import ThemeToggle from "./ThemeToggle.vue";
 import { APP_VERSION } from "$lib/app-meta";
@@ -12,6 +12,8 @@ defineProps<{
   dashboardActive?: boolean;
   auditActive?: boolean;
   settingsActive?: boolean;
+  connectionActive?: boolean;
+  devicesActive?: boolean;
 }>();
 
 const workspaceFilter = defineModel<string>("workspaceFilter", { default: "" });
@@ -22,6 +24,8 @@ const emit = defineEmits<{
   openSearch: [];
   addWorkspace: [];
   openSettings: [];
+  openConnection: [];
+  openDevices: [];
   openHealth: [];
   compactUi: [];
 }>();
@@ -95,22 +99,26 @@ const mcpRunning = computed(() => globalMcpRuntimeState.value === "running");
           @click="emit('openDashboard'); navOpen = false"
         >
           <LayoutDashboard :size="17" />
-          <span>工作台总览</span>
+          <span>工作台</span>
         </button>
         <button
           type="button"
           class="ui-nav-link"
-          :class="{ active: auditActive }"
-          :aria-current="auditActive ? 'page' : undefined"
-          @click="emit('openAudit'); navOpen = false"
+          :class="{ active: connectionActive }"
+          :aria-current="connectionActive ? 'page' : undefined"
+          @click="emit('openConnection'); navOpen = false"
         >
-          <ClipboardList :size="17" />
-          <span>工具调用审计</span>
+          <PlugZap :size="17" />
+          <span>连接 AI 客户端</span>
+        </button>
+        <button type="button" class="ui-nav-link" :class="{ active: devicesActive }" :aria-current="devicesActive ? 'page' : undefined" @click="emit('openDevices'); navOpen = false">
+          <Monitor :size="17" />
+          <span>设备管理</span>
         </button>
 
         <div class="ui-sidebar-section">
           <span class="inline-flex items-center gap-1.5">
-            <span>工作区</span>
+            <span>我的项目</span>
             <span
               v-if="workspaces.length"
               class="rounded-full bg-[var(--ui-surface-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums text-[var(--ui-text-muted)]"
@@ -157,6 +165,16 @@ const mcpRunning = computed(() => globalMcpRuntimeState.value === "running");
       <div class="ui-sidebar-footer">
         <button
           type="button"
+          class="ui-nav-link"
+          :class="{ active: auditActive }"
+          :aria-current="auditActive ? 'page' : undefined"
+          @click="emit('openAudit'); navOpen = false"
+        >
+          <ClipboardList :size="15" />
+          <span>调用记录</span>
+        </button>
+        <button
+          type="button"
           class="ui-health-link"
           :class="`is-${healthTone}`"
           @click="emit('openHealth'); navOpen = false"
@@ -165,8 +183,8 @@ const mcpRunning = computed(() => globalMcpRuntimeState.value === "running");
             <Activity :size="15" />
           </div>
           <span class="min-w-0 flex-1">
-            <strong class="truncate">连接诊断 · {{ globalHealthSummary.label }}</strong>
-            <small class="truncate">点此查看网关与配对状态</small>
+            <strong class="truncate">连接状态 · {{ globalHealthSummary.label }}</strong>
+            <small class="truncate">查看连接详情</small>
           </span>
         </button>
 

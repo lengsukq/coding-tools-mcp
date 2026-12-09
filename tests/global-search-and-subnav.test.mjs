@@ -31,6 +31,50 @@ test("settings and workspace views split mega-pages and use left side navigation
   assert.match(appShell, /全局搜索设置与项目/);
 });
 
+test("opening a native terminal is a desktop-only action, not a new MCP host capability", async () => {
+  const terminal = await source("src-tauri/src/commands/workspace/terminal.rs");
+  const registry = await source("src-tauri/src/tools/registry/schema.rs");
+  const request = await source("src-tauri/src/tools/exec/request.rs");
+  const view = await source("src/views/WorkspaceView.vue");
+  assert.match(terminal, /state\.workspace_path\(&workspace_id\)/);
+  assert.match(terminal, /root\.canonicalize\(\)/);
+  assert.doesNotMatch(registry, /open_workspace_terminal/);
+  assert.match(request, /EXTERNAL_EXECUTION_NOT_ALLOWED/);
+  assert.match(view, /await openWorkspaceTerminal\(workspaceId\.value\)/);
+});
+
+test("workspace navigation keeps everyday pages visible and advanced deep links reachable", async () => {
+  const { workspaceNavigationGroups, WORKSPACE_SIDEBAR_GROUPS } = await loadTsModule("src/lib/global-search.ts");
+  const ids = (groups) => groups.flatMap(group => group.items.map(item => item.id));
+  assert.deepEqual(ids(workspaceNavigationGroups(false, "overview")), ["overview", "planning", "changes", "history", "settings-project"]);
+  assert.equal(ids(workspaceNavigationGroups(true, "overview")).length, ids(WORKSPACE_SIDEBAR_GROUPS).length);
+  assert.ok(ids(workspaceNavigationGroups(false, "settings-policy")).includes("settings-policy"));
+  assert.ok(ids(workspaceNavigationGroups(false, "diagnostics")).includes("diagnostics"));
+});
+
+test("first-run onboarding distinguishes deferred and user-confirmed completion", async () => {
+  const { parseOnboardingState, shouldShowWelcome } = await loadTsModule("src/lib/onboarding.ts");
+  assert.equal(parseOnboardingState(null), "new");
+  assert.equal(parseOnboardingState("deferred"), "deferred");
+  assert.equal(parseOnboardingState("completed"), "completed");
+  assert.equal(shouldShowWelcome("new", 0, true), true);
+  assert.equal(shouldShowWelcome("new", 1, true), false);
+  assert.equal(shouldShowWelcome("new", 0, false), false);
+  assert.equal(shouldShowWelcome("deferred", 0, true), false);
+  assert.equal(shouldShowWelcome("completed", 0, true), false);
+});
+
+test("beginner settings hide advanced configuration but keep all routes and search accessible", async () => {
+  const { settingsNavigationGroups, SETTINGS_SIDEBAR_GROUPS } = await loadTsModule("src/lib/global-search.ts");
+  const ids = (groups) => groups.flatMap(group => group.items.map(item => item.id));
+  const basic = ids(settingsNavigationGroups(false, "gateway"));
+  assert.deepEqual(basic, ["gateway", "gemini", "lan", "lan-peers", "general", "about"]);
+  assert.equal(ids(settingsNavigationGroups(true, "gateway")).length, ids(SETTINGS_SIDEBAR_GROUPS).length);
+  assert.ok(ids(settingsNavigationGroups(false, "permissions")).includes("permissions"));
+  assert.ok(ids(settingsNavigationGroups(false, "gateway", "frp")).includes("frp"));
+  assert.ok(ids(settingsNavigationGroups(false, "gateway", "白名单")).includes("permissions"));
+});
+
 test("global search indexes all split settings subpages, workspaces, workspace tabs, and actions", async () => {
   const {
     SETTINGS_SIDEBAR_GROUPS,

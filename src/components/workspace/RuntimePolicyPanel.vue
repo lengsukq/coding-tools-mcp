@@ -23,7 +23,7 @@ const TOOL_OPTIONS = [
 ];
 
 const PERMISSION_OPTIONS = [
-  { value: "trusted", label: "受信任" },
+  { value: "trusted", label: "可信命令（推荐）" },
   { value: "safe", label: "安全受限" },
   { value: "dangerous", label: "全命令权限（工作区）" },
 ];
@@ -79,6 +79,7 @@ const scanResult = ref<AgentContextSnapshotDto | null>(null);
 const scanError = ref("");
 const saveError = ref("");
 const showAdvancedSources = ref(false);
+const showAdvancedExecution = ref(false);
 let persistPromise: Promise<boolean> | null = null;
 
 function syncModel() {
@@ -234,7 +235,6 @@ useUnsavedChanges("工作区执行策略", dirty, save);
           />
         </div>
         <div class="runtime-two-col">
-          <SelectField v-model="draft.toolProfile" label="工具档位" :options="TOOL_OPTIONS" />
           <SelectField
             v-model="draft.permissionMode"
             label="权限模式"
@@ -249,6 +249,12 @@ useUnsavedChanges("工作区执行策略", dirty, save);
         >
           全命令权限无需添加命令白名单；程序仍须存在于 PATH 或有效的工作区入口。此模式不会授权工作区以外的目录或 Shell 组合语法。
         </div>
+        <button type="button" class="ui-list-action" :aria-expanded="showAdvancedExecution" @click="showAdvancedExecution = !showAdvancedExecution">
+          <span>{{ showAdvancedExecution ? "收起高级执行配置" : "高级执行配置（工具、命令、PATH）" }}</span>
+          <ChevronDown v-if="showAdvancedExecution" :size="15" /><ChevronRight v-else :size="15" />
+        </button>
+        <div v-show="showAdvancedExecution" class="space-y-4">
+        <SelectField v-model="draft.toolProfile" label="工具档位" :options="TOOL_OPTIONS" />
         <TextField
           v-if="draft.inheritGlobalExecutionPolicy || draft.permissionMode !== 'dangerous'"
           v-model="draft.allowedCommands"
@@ -278,6 +284,7 @@ useUnsavedChanges("工作区执行策略", dirty, save);
           placeholder=".exe,.bat,.cmd,.ps1"
           :disabled="!draft.workspaceLocalEntries"
         />
+        </div>
       </template>
 
       <!-- AI 指令与 Skills 勾选注入 -->

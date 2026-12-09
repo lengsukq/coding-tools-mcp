@@ -59,8 +59,8 @@ export const SETTINGS_SIDEBAR_GROUPS: SettingsNavGroup[] = [
         id: "gateway",
         section: "connection",
         panel: "gateway",
-        label: "网关与公网隧道",
-        subtitle: "本地 MCP 启停、端口、Cloudflare / FRP 隧道与健康检查",
+        label: "连接 AI 客户端",
+        subtitle: "启动 MCP、复制连接地址，按需设置公网访问与健康检查",
         keywords: ["mcp", "gateway", "port", "端口", "公网", "隧道", "cloudflare", "健康检查", "health", "endpoint", "端点"],
       },
       {
@@ -75,7 +75,7 @@ export const SETTINGS_SIDEBAR_GROUPS: SettingsNavGroup[] = [
         id: "gemini",
         section: "connection",
         panel: "gemini",
-        label: "Gemini 客户端接入",
+        label: "Gemini 接入向导",
         subtitle: "Gemini 云端 HTTPS OAuth 与本机 Local MCP stdio 桥接向导",
         keywords: ["gemini", "google", "stdio", "local mcp", "bridge", "桥接", "connected apps", "dcr"],
       },
@@ -199,6 +199,15 @@ export const SETTINGS_SIDEBAR_GROUPS: SettingsNavGroup[] = [
     ],
   },
 ];
+
+export function workspaceNavigationGroups(showAdvanced: boolean, activeId: string) {
+  const common = new Set(["overview", "planning", "changes", "history", "settings-project"]);
+  const items = WORKSPACE_SIDEBAR_GROUPS.flatMap(group => group.items);
+  return [
+    { group: "日常开发", items: items.filter(item => common.has(item.id)) },
+    { group: "高级配置", items: items.filter(item => !common.has(item.id) && (showAdvanced || item.id === activeId)) },
+  ].filter(group => group.items.length);
+}
 
 export interface WorkspaceSubNavItem {
   id: string;
@@ -359,15 +368,28 @@ export function buildGlobalSearchEntries(
   return entries;
 }
 
+// The full catalog remains indexed; only everyday setup appears before search.
 const DEFAULT_FEATURED_SETTINGS_IDS = new Set([
   "settings-gateway",
-  "settings-upstream-mcp",
   "settings-gemini",
   "settings-lan",
-  "settings-auth",
-  "settings-permissions",
-  "settings-computer-control",
+  "settings-lan-peers",
+  "settings-general",
 ]);
+
+const BASIC_SETTINGS_IDS = new Set(["gateway", "gemini", "lan", "lan-peers", "general", "about"]);
+
+export function settingsNavigationGroups(showAdvanced: boolean, activeId: string, rawQuery = ""): SettingsNavGroup[] {
+  const query = rawQuery.trim().toLowerCase();
+  const all = SETTINGS_SIDEBAR_GROUPS.flatMap(group => group.items);
+  const matches = (item: SettingsNavItem) => !query || [item.label, item.subtitle, ...item.keywords].some(value => value.toLowerCase().includes(query));
+  const basic = all.filter(item => BASIC_SETTINGS_IDS.has(item.id) && matches(item));
+  const advanced = SETTINGS_SIDEBAR_GROUPS.map(group => ({
+    group: group.group,
+    items: group.items.filter(item => !BASIC_SETTINGS_IDS.has(item.id) && matches(item) && (showAdvanced || !!query || item.id === activeId)),
+  })).filter(group => group.items.length);
+  return [...(basic.length ? [{ group: "常用设置", items: basic }] : []), ...advanced];
+}
 
 export function filterGlobalSearchEntries(
   entries: GlobalSearchEntry[],

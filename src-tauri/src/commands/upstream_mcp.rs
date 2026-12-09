@@ -26,6 +26,48 @@ pub struct UpstreamImportResultDto {
     pub overview: UpstreamMcpOverviewDto,
 }
 
+#[tauri::command]
+pub async fn detect_local_harnesses(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::upstream_mcp::takeover::LocalHarnessPlan>> {
+    let settings = state.with_settings(|store| Ok(store.settings()))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let home =
+            dirs::home_dir().ok_or_else(|| AppError::Message("无法定位用户主目录".into()))?;
+        let bin = gemini_stdio_bin_path().map_err(AppError::Message)?;
+        Ok(crate::upstream_mcp::takeover::detect_local_harnesses(
+            &home, &settings, &bin,
+        ))
+    })
+    .await
+    .map_err(|e| AppError::Message(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn configure_local_harness(
+    state: State<'_, AppState>,
+    client_id: String,
+    expected_revision: String,
+) -> AppResult<HarnessTakeoverAppliedDto> {
+    let settings = state.with_settings(|store| Ok(store.settings()))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let home =
+            dirs::home_dir().ok_or_else(|| AppError::Message("无法定位用户主目录".into()))?;
+        let bin = gemini_stdio_bin_path().map_err(AppError::Message)?;
+        crate::upstream_mcp::takeover::configure_local_harness(
+            &home,
+            &default_backup_dir()?,
+            &client_id,
+            &expected_revision,
+            &settings,
+            &bin,
+        )
+        .map_err(AppError::Message)
+    })
+    .await
+    .map_err(|e| AppError::Message(e.to_string()))?
+}
+
 async fn load_overview_blocking(app: &AppHandle) -> AppResult<UpstreamMcpOverviewDto> {
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {

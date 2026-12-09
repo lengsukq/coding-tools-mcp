@@ -22,6 +22,7 @@ defineProps<{
   busyServerId: string | null;
   testingServerId: string | null;
   directWarningThreshold: number;
+  advanced?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -94,12 +95,14 @@ function secretCount(item: UpstreamServerOverviewDto): number {
                 {{ item.config.name }}
               </h3>
               <span
+                v-if="advanced"
                 class="rounded-md bg-[var(--ui-accent-soft)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--ui-accent)]"
                 title="工具名前缀别名"
               >
                 {{ item.config.alias }}
               </span>
               <span
+                v-if="advanced"
                 class="rounded-full border border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--ui-text-secondary)]"
               >
                 {{ transportLabel(item.config.transport.type) }}
@@ -109,7 +112,7 @@ function secretCount(item: UpstreamServerOverviewDto): number {
                 :label="upstreamStatusForPill(item.runtime.status).label"
               />
               <span
-                v-if="item.runtime.lastLatencyMs !== null"
+                v-if="advanced && item.runtime.lastLatencyMs !== null"
                 class="font-mono text-[11px] text-[var(--ui-text-muted)]"
               >
                 {{ item.runtime.lastLatencyMs }} ms
@@ -122,7 +125,7 @@ function secretCount(item: UpstreamServerOverviewDto): number {
               </span>
             </div>
 
-            <p class="truncate font-mono text-xs text-[var(--ui-text-muted)]" :title="targetSummary(item)">
+            <p v-if="advanced" class="truncate font-mono text-xs text-[var(--ui-text-muted)]" :title="targetSummary(item)">
               {{ targetSummary(item) }}
             </p>
             <p v-if="item.config.description" class="text-xs text-[var(--ui-text-secondary)]">
@@ -132,6 +135,7 @@ function secretCount(item: UpstreamServerOverviewDto): number {
 
           <div class="flex shrink-0 items-center gap-3">
             <SegmentedControl
+              v-if="advanced"
               :items="MODE_OPTIONS"
               :model-value="item.config.exposeMode"
               :disabled="busyServerId === item.config.id"
@@ -184,16 +188,16 @@ function secretCount(item: UpstreamServerOverviewDto): number {
                 {{ item.enabledToolCount }} / {{ item.totalToolCount }}
               </strong>
               已启用
-              <span v-if="item.config.exposeMode === 'direct'" class="text-[var(--ui-text-muted)]">
+              <span v-if="advanced && item.config.exposeMode === 'direct'" class="text-[var(--ui-text-muted)]">
                 （前缀 <code class="font-mono">{{ item.config.alias }}__*</code>）
               </span>
-              <span v-else class="text-[var(--ui-text-muted)]">
+              <span v-else-if="advanced" class="text-[var(--ui-text-muted)]">
                 （<template v-if="item.pinnedDirectToolCount > 0"><strong class="font-mono text-[var(--ui-accent)]">{{ item.pinnedDirectToolCount }}</strong> 个置顶直出 + 其余</template>经 <code class="font-mono">{{ item.facadeToolName ?? "mcp_upstream_*" }}</code> 按需调用）
               </span>
             </span>
             <span v-else class="text-[var(--ui-text-muted)]">
               尚未同步工具清单，点击右侧“测试同步”拉取
-              <template v-if="item.facadeToolName">
+              <template v-if="advanced && item.facadeToolName">
                 · 门面 <code class="font-mono">{{ item.facadeToolName }}</code>
               </template>
             </span>

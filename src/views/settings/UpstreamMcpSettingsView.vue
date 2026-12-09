@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import { AlertTriangle, Download, Plus, RefreshCw } from "@lucide/vue";
 import UpstreamImportModal from "$src/components/settings/UpstreamImportModal.vue";
 import UpstreamServerEditorModal from "$src/components/settings/UpstreamServerEditorModal.vue";
@@ -63,6 +64,10 @@ const {
 } = useUpstreamMcp();
 
 const thresholdInput = ref("25");
+const showAdvanced = ref(false);
+const route = useRoute();
+const showBackups = ref(route.query.backups === "1");
+watch(() => route.query.backups, value => { if (value === "1") showBackups.value = true; });
 
 watch(
   () => overview.value?.directToolsWarningThreshold,
@@ -113,13 +118,13 @@ function saveThresholdInput() {
                   <span class="text-xs font-normal text-[var(--ui-text-muted)]">/ {{ overview.servers.length }}</span>
                 </div>
               </div>
-              <div class="rounded-[var(--ui-radius-control)] border border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-3 py-2.5">
+              <div v-if="showAdvanced" class="rounded-[var(--ui-radius-control)] border border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-3 py-2.5">
                 <div class="text-[11px] text-[var(--ui-text-muted)]">直出 / 置顶工具</div>
                 <div class="mt-0.5 font-mono text-lg font-semibold text-[var(--ui-accent)]">
                   {{ overview.directExposedToolCount }}
                 </div>
               </div>
-              <div class="rounded-[var(--ui-radius-control)] border border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-3 py-2.5">
+              <div v-if="showAdvanced" class="rounded-[var(--ui-radius-control)] border border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-3 py-2.5">
                 <div class="text-[11px] text-[var(--ui-text-muted)]">代理入口工具</div>
                 <div class="mt-0.5 font-mono text-lg font-semibold text-[var(--ui-text)]">
                   {{ overview.proxyFacadeToolCount + overview.proxyMetaToolCount }}
@@ -157,6 +162,7 @@ function saveThresholdInput() {
               "
             />
             <ToggleSwitch
+              v-if="showAdvanced"
               :model-value="overview.exposePerServerProxyTools"
               :disabled="globalBusy || !overview.enabled"
               label="为每个代理上游生成专属门面（<alias>__mcp）"
@@ -169,6 +175,7 @@ function saveThresholdInput() {
               "
             />
             <ToggleSwitch
+              v-if="showAdvanced"
               :model-value="overview.alwaysExposeProxyTools"
               :disabled="globalBusy || !overview.enabled"
               label="始终暴露全局代理元工具"
@@ -180,7 +187,7 @@ function saveThresholdInput() {
                 })
               "
             />
-            <div class="flex items-center justify-between gap-3 rounded-[var(--ui-radius-control)] border border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-3 py-2">
+            <div v-if="showAdvanced" class="flex items-center justify-between gap-3 rounded-[var(--ui-radius-control)] border border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-3 py-2">
               <div class="min-w-0">
                 <div class="text-xs font-medium text-[var(--ui-text)]">直出告警阈值</div>
                 <div class="text-[11px] text-[var(--ui-text-muted)]">
@@ -214,15 +221,17 @@ function saveThresholdInput() {
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ui-line)] pt-3.5">
-            <p class="text-xs text-[var(--ui-text-muted)]">
+            <p v-if="showAdvanced" class="text-xs text-[var(--ui-text-muted)]">
               提示：变更工具、切模式或置顶后会自动推送 <code class="font-mono">tools/list_changed</code>；不支持推送的旧客户端可手动刷新 MCP 列表。
             </p>
             <div class="flex flex-wrap items-center gap-2">
               <BaseButton variant="secondary" size="sm" @click="openImportModal('scan')">
                 <Download :size="13" />
-                扫描 / JSON 导入
+                导入已有 MCP
               </BaseButton>
+              <BaseButton variant="ghost" size="sm" :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">{{ showAdvanced ? "简易模式" : "高级设置" }}</BaseButton>
               <BaseButton
+                v-if="showAdvanced"
                 variant="secondary"
                 size="sm"
                 :busy="syncingAll"
@@ -243,6 +252,7 @@ function saveThresholdInput() {
 
       <!-- Server List -->
       <UpstreamServerListCard
+        :advanced="showAdvanced"
         :servers="overview.servers"
         :global-enabled="overview.enabled"
         :busy-server-id="busyServerId"
@@ -259,7 +269,9 @@ function saveThresholdInput() {
       />
 
       <!-- Harness Takeover Backups & One-Click Restore -->
+      <BaseButton variant="secondary" :aria-expanded="showBackups" @click="showBackups = !showBackups">{{ showBackups ? "收起配置备份" : "配置备份与还原" }}</BaseButton>
       <UpstreamTakeoverBackupsCard
+        v-if="showBackups"
         :backups="takeoverBackups"
         :restoring-backup-id="restoringBackupId"
         @restore="restoreBackup"

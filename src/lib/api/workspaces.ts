@@ -68,6 +68,9 @@ export async function updateWorkspace(profile: WorkspaceProfile): Promise<void> 
 export async function openWorkspaceDirectory(path: string): Promise<void> {
   return invoke("open_workspace_directory", { path });
 }
+export async function openWorkspaceTerminal(workspaceId: string): Promise<void> {
+  return invoke("open_workspace_terminal", { workspaceId });
+}
 
 export interface WorkspaceGitSummaryDto {
   available: boolean;
