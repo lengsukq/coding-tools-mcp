@@ -20,6 +20,10 @@
 
 ## 当前核心能力
 
+- **渐进式桌面体验**：首次启动引导、项目优先工作台、独立 AI 连接和设备管理入口；高级配置按需展开，搜索和原有路由仍可访问。项目页提供提示词与本机系统终端入口。
+- **本机客户端增量接入**：检测 7 类客户端已有配置，确认预览后追加 Coding Tools MCP，自动备份并可恢复；不同于聚合接管，不移除原有服务。
+- **临时开发预览**：设备所有者授权动态端口后，AI 经 `port_tunnel` 自主管理映射，同一入口最多 5 条，默认 10 分钟、上限 24 小时，保留配对授权与到期回收。
+
 - 单一 Global MCP 连接管理多个隔离 Workspace，并支持跨 macOS / Windows / Linux 局域网对等配对与单跳联邦路由（`{device_id}:{workspace_id}` 复合作用域与 `device_list` 设备发现）；
 - **全局 MCP 聚合中心（Upstream MCP Hub）**：支持将外部 Stdio / Streamable HTTP / Legacy SSE MCP 服务聚合至同一入口，单上游可切换「直出前缀（`{alias}__{tool}`）」或「懒加载代理（`mcp_upstream_list` / `mcp_upstream_tools` / `mcp_upstream_call`）」，提供单工具过滤、敏感凭据隔离存储、本机主流客户端一键扫描与 `mcpServers` JSON 导入，以及 `coding-tools-mcp upstream ...` 无头 CLI；
 - 零 GTK 依赖 Linux 无头二进制目标 `coding-tools-mcp`（`--no-default-features`），内置 `serve`/`status`/`reload`/`stop`/`workspace`/`upstream`/`lan`/`config`/`service` CLI、父目录 `.git` 自动发现、`0600` Unix Socket 本地控制总线、用户级/root 系统级 `systemd` 服务管理及一键安装脚本 `scripts/install-linux.sh`；
@@ -40,6 +44,8 @@
 - [Linux 无头模式与服务器部署指南](./linux-headless.md)
 - [通用 Harness 与本地 MCP 接入指南](./harness-connectors.md)
 - [网页 Chat 客户端接入矩阵](./web-chat-connectors.md)
+- [临时端口穿透](./port-tunnel.md)
+- [整机 AI 终端授权设计（尚未实现）](./host-terminal-design.md)
 - [技术栈](./project-context/tech-stack.md)
 - [架构设计](./project-context/architecture.md)
 - [如何开发](./project-context/how-to-develop.md)
@@ -62,4 +68,4 @@ Agent 的分析与交付前置要求以当前 `AGENTS.md` 和 `.agents/skills/mc
 原 `old/` Python / Actions / Desktop Client 参考实现已从当前仓库删除；仍被 Rust 安全与契约测试使用的 fixture 已迁入 `src-tauri/tests/fixtures/compliance/`。
 
 ---
-*当前事实更新: 2026-11-24*
+*当前事实更新: 2026-12-09*

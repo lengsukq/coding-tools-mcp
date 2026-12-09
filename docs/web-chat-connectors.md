@@ -6,8 +6,8 @@
 
 ## 前置条件（所有客户端通用）
 
-1. 入口设备已启动 Global MCP，并注册至少一个 Workspace。
-2. 公网隧道处于运行状态，且"健康检查"中的公网 MCP 检查通过。
+1. 入口设备已注册至少一个 Workspace，在左侧「连接 AI 客户端」启动 MCP 服务。
+2. 选择「网页与远程连接」，按需展开高级连接配置并启用 HTTPS 公网入口；检查公网 MCP 可达性。
 3. 使用 OAuth 时，OAuth 受保护资源与授权元数据检查通过。
 
 **零门槛推荐：Cloudflare Quick Tunnel。** 在应用级 Global MCP 隧道配置中选择 Cloudflare 快速模式（无需 Cloudflare 账号），应用会启动 `cloudflared` 并生成一个 `https://<随机>.trycloudflare.com` 地址。适合首次接入和临时演示；长期使用建议 FRP 固定子域名或 Cloudflare 命名隧道，地址稳定且可绑定自有域名。

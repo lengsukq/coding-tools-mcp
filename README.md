@@ -4,10 +4,6 @@
 
 <h1 align="center">Coding Tools MCP</h1>
 
-临时端口穿透：复用已认证的 HTTPS Global Gateway，由设备所有者批准本机或已配对设备的开发端口，AI 使用 `port_tunnel` 创建默认 10 分钟、最多 24 小时的访问链接。远端须独立批准来源设备，使用签名与加密的单跳 LAN 流；到期、撤销及地址变更使映射失效，不新增穿透进程。访问与 SPA 兼容性限制见 [端口穿透指南](docs/port-tunnel.md)。
-
-高风险命令临时授权：在桌面应用「执行权限」中由设备所有者主动开启，默认 1 分钟，最长 10 分钟。即使处于全命令权限模式，已识别的高风险命令仍需要此授权；MCP 的 `confirm=true` 不能代替它。到期、撤销或应用重启后失效；已启动的相关直接子进程会被请求终止，但不会回滚已完成的操作。仅对目标设备生效，不扩大工作区路径范围。无头运行时目前不提供开启入口；此机制是命令策略检查，不是操作系统沙箱。
-
 <p align="center">
   一次连接，让任意兼容 MCP 的 AI Harness 开发你的多台设备，并统一聚合所有外部 MCP。
 </p>
@@ -28,8 +24,6 @@ Coding Tools MCP 是一个 **本地优先、跨设备、与模型及 Agent Harne
 
 **项目来源与致谢**：本项目是社区维护的 downstream runtime，源自 [Coding Tools MCP 原项目（xyTom）](https://github.com/xyTom/coding-tools-mcp)，并基于 [mybolide 的 Rust/Tauri 桌面端版本](https://github.com/mybolide/coding-tools-mcp) 继续开发。感谢原作者及所有贡献者的开源工作。本版本独立维护与发布，并非官方发行版；原项目文档请见 [Coding Tools MCP 官方文档](https://coding-tools-mcp.github.io/)，许可与归属见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
 
-命令权限：工作区可继承全局策略或独立覆盖。全命令权限（`dangerous`）无需逐条配置普通命令白名单，但不代表主机终端授权；仍保留工作区路径和危险操作检查。使用 `check_exec_environment` 或 `server_info` 查看生效模式、来源和白名单是否执行。命令不存在（`COMMAND_NOT_FOUND`）、未获授权与路径受限应分别排查，不能通过追加白名单解决所有问题。当前 `filesystem_scope` 仍仅支持 `workspace`；主机终端的独立授权设计见 [设计说明](docs/host-terminal-design.md)。
-
 <p align="center">
   <img src="docs/images/mcp-federation.svg" alt="多个 AI Harness 通过统一 MCP 网关访问本机、远程电脑与 Linux 服务器" width="920">
 </p>
@@ -42,6 +36,7 @@ Coding Tools MCP 是一个 **本地优先、跨设备、与模型及 Agent Harne
 
 | 功能 | 你能做什么 |
 | --- | --- |
+| **新手引导与一键接入** | 添加项目、启动 MCP、检测本机 AI 客户端、预览并添加连接配置，最后在 AI 对话中验证。高级配置默认折叠。 |
 | **任意兼容 MCP 的 Harness** | 通过原生 Rust `mcp-stdio` 或 Streamable HTTP 接入 Codex、Claude Code、Gemini 等兼容客户端；网页 AI 可走 HTTPS MCP。 |
 | **跨设备联邦** | 一个 Global MCP 入口发现配对设备，跨 macOS、Windows、Linux 和已组网的云服务器读取代码、修改文件、运行命令及测试。 |
 | **MCP 聚合与一键接管** | 统一挂载第三方 Stdio / Streamable HTTP / Legacy SSE MCP；支持直出（`{alias}__{tool}`）与 3 元工具懒加载代理混排、单工具过滤、凭据隔离存储、7 类客户端扫描及带自动备份还原的「聚合并替换」。 |
@@ -52,6 +47,7 @@ Coding Tools MCP 是一个 **本地优先、跨设备、与模型及 Agent Harne
 | **原生 Computer Use** | macOS 按需屏幕观察、受控键鼠输入、跨设备转发、高风险操作确认和紧急暂停。 |
 | **Linux Headless** | 无 GTK 桌面依赖的 x64 / ARM64 独立二进制，支持 CLI、一键安装、systemd 常驻和仓库自动发现。 |
 | **连接与安全治理** | OAuth、PKCE、DCR、Bearer、HMAC 配对，FRP / Cloudflare 隧道，以及工具审计、健康检查与全局 Dashboard。 |
+| **临时开发预览** | 授权一次后由 AI 自主选择 HTTP 开发端口，复用统一 HTTPS 公网入口，同时最多 5 条映射，默认 10 分钟，到期自动回收。 |
 
 ## 一次连接，开发所有设备上的项目
 
@@ -93,7 +89,7 @@ Coding Tools MCP 是一个 **本地优先、跨设备、与模型及 Agent Harne
 
 ### 聚合并替换：一键接管 7 类本地 Harness 配置
 
-在桌面端 **应用设置 → 连接与多机互联 → MCP 聚合中心 → 扫描 / JSON 导入**（或命令行）扫描本机已有 MCP 配置时，可勾选 **「聚合并替换原客户端配置」**，安全完成迁移与收口：
+在桌面端 **应用设置 → 展开高级设置 → MCP 聚合中心 → 导入已有 MCP**（或命令行）扫描本机已有 MCP 配置时，可勾选 **「聚合并替换原客户端配置」**，安全完成迁移与收口。普通的一键接入只新增 Coding Tools MCP，不替换其他服务；聚合接管是独立的可选操作。
 
 <p align="center">
   <img src="docs/images/mcp-takeover-flow.svg" alt="扫描 7 类本地客户端、预览 Diff、自动备份并无损重写为统一 MCP 入口，支持一键还原" width="920">
@@ -135,10 +131,12 @@ coding-tools-mcp upstream list
 
 ## 30 秒看懂怎么用
 
-1. 安装桌面端或 Linux 无头服务，添加项目目录。
-2. 启动 Global MCP；如需跨设备开发，配对并共享目标工作区。
-3. 选择本地 stdio / HTTP 或公网 HTTPS MCP 接入 AI 客户端。
-4. 调用 `workspace_list`，用 `workspace_select` 或显式 `workspace_id` 选择项目，然后开始开发。
+1. 安装桌面端，跟随首次启动引导选择项目目录（服务器可使用 Linux 无头服务）。
+2. 打开左侧「连接 AI 客户端」，启动 MCP 服务。
+3. 本机点击「检测本机客户端」，预览并确认新增 MCP 配置；未检测到时可生成手动配置。网页 AI 才需要配置公网 HTTPS 连接。
+4. 在 AI 对话中调用 `workspace_list` 验证，选择项目后开始开发。跨设备使用时在「设备管理」中配对并共享项目。
+
+日常开发默认使用可信命令（`trusted`）和目标设备原生进程，保留工作区权限边界。项目页提供「复制项目提示词」「打开本机终端」与代码变更入口；高级权限、PATH、工具档位等按需展开。
 
 [完整安装步骤](#五分钟开始使用) · [ChatGPT 配置](#mcp-connector) · [Linux 服务器部署](docs/linux-headless.md) · [详细功能与技术架构](docs/project-context.md)
 
@@ -174,15 +172,15 @@ curl -fsSL https://raw.githubusercontent.com/lengsukq/coding-tools-mcp/main/scri
 
 ### 2. 添加项目工作区
 
-1. 点击左侧的“添加工作区”。
-2. 选择项目根目录。
-3. 设置工作区名称并保存；工作区会长期保留在左侧列表中。
+1. 在首次启动向导或左侧「我的项目」点击添加项目。
+2. 选择项目根目录，应用自动创建工作区。
+3. 工作区长期保留在左侧列表中，可在项目设置中调整名称。首次引导可以跳过，后续在工作台继续。
 
 ### 3. 配置公网隧道或本地连接
 
-- **同一台 Mac / 本机客户端（推荐优先使用）**：打开 **「应用设置 → MCP 连接」**，无需开启公网隧道即可使用本地回环地址（`http://127.0.0.1:<端口>/mcp`），或直接在 **「Gemini App · MCP 连接 → Local MCP」** 点击「生成凭据并复制」，通过内置原生 `mcp-stdio` 桥接直连。
-- **跨设备局域网协同**：在 **「应用设置 → MCP 连接 → 局域网多设备配对」** 中扫描或探测同局域网设备，通过 6 位配对码安全握手，即可在一个 MCP 入口中使用 `{device_id}:{workspace_id}` 跨机操作 macOS / Windows 上的项目。
-- **公网远程访问（ChatGPT / Gemini 网页版 / claude.ai / Grok）**：在 **「应用设置 → MCP 连接」** 配置公网入口：
+- **本机客户端（推荐）**：打开左侧「连接 AI 客户端」，选择「本机连接」，无需公网隧道。支持本地回环 HTTP 或原生 `mcp-stdio` 桥接。
+- **跨设备局域网协同**：在左侧「设备管理」中发现并配对设备，通过 6 位配对码安全握手，使用 `{device_id}:{workspace_id}` 访问目标设备上的授权项目。
+- **公网远程访问（ChatGPT / Gemini 网页版 / claude.ai / Grok）**：在「连接 AI 客户端」选择网页与远程连接，再展开高级连接配置：
   - **零门槛推荐：Cloudflare Quick Tunnel**。选择 Cloudflare 快速模式，无需账号即可生成 `https://<随机>.trycloudflare.com` 公网地址，并支持在面板中一键强制重启隧道；长期使用建议 FRP 固定子域名或外部反向代理。
   - 在 **「应用设置 → 网络与工具」** 中安装或识别 `frpc` / `cloudflared`。
   - 在 **「应用设置 → MCP 连接 → FRP 服务器配置」** 中保存服务器、端口和 Token，再回到 Global MCP 连接选择 FRP 并填写唯一子域名。
@@ -191,7 +189,7 @@ curl -fsSL https://raw.githubusercontent.com/lengsukq/coding-tools-mcp/main/scri
 
 ### 4. 启动 MCP
 
-在 Dashboard 或“应用设置 → MCP 连接”点击“启动 Global MCP”。客户端会显示：
+在「连接 AI 客户端」点击「启动 MCP 服务」。客户端会显示：
 
 - 唯一本地 MCP 地址，例如 `http://127.0.0.1:28765/mcp`；
 - 公网 HTTPS MCP 地址；
@@ -199,6 +197,8 @@ curl -fsSL https://raw.githubusercontent.com/lengsukq/coding-tools-mcp/main/scri
 - 实时日志和健康检查结果（支持分别检查本地与公网端点、OAuth 元数据和 MCP 受保护资源，并在桌面端直接查看最近的 MCP 请求日志，确认工具列表、历史与检查点调用是否真正到达服务端）。
 
 ### 5. 连接 AI 客户端
+
+**本机一键接入：** 支持检测 Codex、Claude Code、Claude Desktop、Cursor、Gemini CLI、Antigravity 和 OpenCode 已有配置文件。点击「检测本机客户端 → 预览并配置 → 确认添加并备份」。不会移除原有 MCP；发现同名冲突、配置异常或预览后文件变化时拒绝写入。未检测到配置文件时，展开「手动接入其他客户端」生成配置片段。备份可在 MCP 聚合中心还原。具体客户端兼容性以实际版本为准。
 
 除 ChatGPT 外，claude.ai、Grok、Gemini 等支持远程 MCP Connector 的网页客户端都可以接入同一工作区：[网页 Chat 客户端接入矩阵](docs/web-chat-connectors.md) 提供逐客户端配置、认证选择和排查表。
 
@@ -349,6 +349,10 @@ git_status
 
 ## 权限与恢复模型
 
+全局默认可信命令（`trusted`），新工作区默认继承全局策略；已有用户主动设置不重置。全命令权限（`dangerous`）无需普通命令白名单，但仍有工作区和危险操作检查。使用 `check_exec_environment` 或 `server_info` 查看生效模式。当前 `filesystem_scope` 仅支持 `workspace`；桌面「打开本机终端」是用户手动入口，并非 AI 整机终端授权，后者仍处于 [设计阶段](docs/host-terminal-design.md)。
+
+高风险命令需要设备所有者在桌面端主动开启临时授权，默认 1 分钟、最长 10 分钟；MCP 的 `confirm=true` 不能代替该授权。到期、撤销或重启后失效，并请求终止关联直接子进程，不回滚已发生的操作。无头运行时暂不提供开启入口；命令策略不是操作系统沙箱。
+
 项目采用 Workspace-first 权限模型：
 
 - Workspace 内普通文件可以读取、创建、修改、删除和执行。
@@ -358,6 +362,10 @@ git_status
 - Patch 在单次操作内进行预检和失败恢复；长期恢复统一使用 Git，不创建全量 Workspace Snapshot。
 
 > Windows 子进程目前仍是 `policy_only` 执行边界，返回中的 `sandbox_enforced: false` 是真实状态。静态命令策略不能等同于完整的操作系统文件系统沙箱。
+
+## AI 自主管理临时端口穿透
+
+在「应用设置 → 展开高级设置 → 权限与命令白名单 → 临时端口穿透」选择目标设备及有效期上限，确认授权即可，无需手填端口。AI 使用 `port_tunnel` 的 `create/list/status/close/capabilities` 管理临时链接：同一入口最多 5 条活动映射，默认 10 分钟（不超过设置上限），最长 24 小时。关闭或到期后可创建新映射，无需再次批准端口；新映射生成新链接，重复创建不会续期。远端需独立批准配对设备。保留认证、常见敏感端口拦截、审计和撤销；链接持有者可访问服务，仅用于可信开发环境。公网地址变化、网关停止或重启会使旧映射失效。详见 [端口穿透指南](docs/port-tunnel.md)。
 
 ## 本地开发
 

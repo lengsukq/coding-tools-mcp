@@ -1,6 +1,6 @@
 # Device-owner host terminal — implementation design
 
-Status: design only. The existing workspace execution boundary remains unchanged.
+Status: host-wide AI terminal access is design only. The existing workspace execution boundary remains unchanged. The desktop project header now has a separate, user-initiated Open Local Terminal action (macOS Terminal, Windows Terminal/CMD, Linux graphical terminal). It opens the registered project directory without accepting arbitrary command text, and is not exposed as an MCP tool.
 
 ## Authorization and routing
 

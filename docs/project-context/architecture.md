@@ -70,6 +70,8 @@ Coding Tools MCP 是一个 **本地优先、跨设备、与模型及上层 Agent
 
 工作台、侧栏及工作区使用 `ui-model.ts` 的展示口径：计划优先，目标作为关联说明，步骤完成和跳过分开，验证记录不代表验证通过；应用版本与仓库链接常量统一收口在 `app-meta.ts`。六个工作区页签和六个设置分类纳入 Hash 路由；旧设置入口映射到对应分类和区块。
 
+工作台默认展示项目，`onboarding.ts` 管理首次启动引导的跳过与用户确认状态；不将服务运行或配置写入视为客户端验证成功。`global-search.ts` 保留完整导航索引，默认只展示常用入口，隐藏的高级设置仍可经搜索和深链访问。`LocalClientSetup.vue` 通过桌面 IPC 检测并预览已有客户端配置，确认后由 Rust 校验配置版本、冲突和格式，增量写入并备份原文件。聚合接管与普通接入保持独立。
+
 `async-resource.ts` 管理单个请求资源的去重、过期和代际失效；`workspace-status-cache.ts` 按工作区与资源类型持有共享缓存，并通过按需加载刷新。晚返回请求只更新自己仍有效的资源代际。Rust DTO、持久化与 IPC 保持原有归属，前端缓存是可丢弃的展示投影。
 
 `queued-writes.ts` 持有模块级设置写入队列；各保存单元重新读取当前配置，只合并自己修改的字段，避免页面卸载或不同分类保存互相覆盖。`unsaved-changes.ts` 注册当前页面草稿，路由离开和关闭应用提供保存、放弃与取消；失败保留输入。
@@ -83,7 +85,7 @@ Coding Tools MCP 是一个 **本地优先、跨设备、与模型及上层 Agent
 - **MCP 网关设置页（`GatewaySettingsView.vue`）**：页面管理网关配置草稿与服务启停，组合 `GeminiAppConnector.vue`、`GatewayTunnelConfigCard.vue` 与 `GatewayHealthCard.vue`。
 - **MCP 聚合中心页（`UpstreamMcpSettingsView.vue`）**：由 `src/lib/upstream-mcp/use-upstream-mcp.ts` 管理上游配置、连通同步、多客户端扫描/JSON 导入与单工具过滤，组合 `UpstreamServerListCard.vue`、`UpstreamServerEditorModal.vue`、`UpstreamImportModal.vue` 与 `UpstreamToolsModal.vue`。
 
-工作区 Tauri Command 名称和参数不变；`src-tauri/src/commands/workspace.rs` 仅聚合导出，具体实现分别位于 `workspace/crud.rs`、`workspace/git.rs`、`workspace/ide.rs` 和 `workspace/reviews.rs`。
+工作区 Tauri Command 原有名称和参数保持兼容；`src-tauri/src/commands/workspace.rs` 聚合导出，具体实现位于 `workspace/crud.rs`、`workspace/git.rs`、`workspace/ide.rs`、`workspace/reviews.rs` 及 `workspace/terminal.rs`。新终端入口仅在桌面 IPC 注册，根据工作区 ID 打开本机系统终端，不扩展 MCP 执行范围。
 
 `review::snapshot_text_files` 在目录遍历阶段剪枝 `node_modules`、`target`、`build` 等不进入 Review 的目录及敏感目录。仍保留任意合法命令的文件前后快照，以便捕获未跟踪、新建、修改及删除的源码文件；不能仅根据命令名称猜测其无写入。
 
@@ -169,11 +171,14 @@ MCP 使用统一 OAuth runtime：
 
 ## 安全边界
 
+- 全局默认 `trusted`，新工作区继承全局命令策略，既有自定义权限保留；整机 AI 终端仍未实现。
+- `port_tunnel/manager.rs` 管理统一 HTTPS 入口的临时映射；`remote.rs` 管理已配对设备的独立入站租约。动态端口由桌面所有者明确授权，后端校验目标、敏感端口、期限、所有者及最多 5 条活动映射；关闭或到期释放名额，旧租约 ID 有界防重放。详见 [端口穿透指南](../port-tunnel.md)。
+
 - Workspace 内按 Policy 允许读写和执行；
 - Workspace 外默认只读；
 - `.git` / `.github` 等仓库资产受额外保护；
 - Patch 预检后事务化应用；
-- Dangerous operation 需要显式 `confirm=true`；
+- 被识别的高风险命令需要目标设备所有者临时授权，MCP `confirm=true` 不能授予该权限；其他危险操作仍遵守各自的确认策略；
 - MCP session 由服务端签发，未知或伪造的 session ID fail-closed；
 - `workspace_id` 只能引用 Registry 中的 Workspace id，不能由客户端提交 root 路径；进入 Tool Runtime 前会从参数中剥离，避免下层工具改变路由；
 - Windows 当前仍是 `policy_only` 边界，不宣称拥有完整 OS Sandbox。

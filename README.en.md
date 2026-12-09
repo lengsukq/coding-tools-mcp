@@ -4,10 +4,6 @@
 
 <h1 align="center">Coding Tools MCP</h1>
 
-Temporary port previews reuse the authenticated HTTPS Global Gateway. The desktop owner approves HTTP ports on the local or paired device, and AI can use `port_tunnel` to create links with a default 10-minute lease and an owner-configured maximum of 24 hours. Remote targets require independent owner approval and use signed, encrypted single-hop LAN streams. Expiry, revocation and public address changes invalidate links without starting extra tunnel processes. See the [port preview guide](docs/port-tunnel.md) for security and SPA compatibility limits.
-
-Temporary high-risk command authorization is a separate, local desktop opt-in: 1 minute by default, at most 10 minutes. Classified high-risk commands require it even in full command mode; MCP `confirm=true` cannot grant it. Expiry, revocation or application restart invalidates authorization; associated direct child processes are requested to stop, without rolling back completed effects. The grant applies to the target device only and does not extend workspace scope. Headless runtimes have no grant activation entry point yet. This is a command policy, not an OS sandbox.
-
 <p align="center">
   Connect once. Develop across all your devices and aggregate every external MCP behind one gateway.
 </p>
@@ -28,8 +24,6 @@ Coding Tools MCP is a **local-first, cross-device AI development runtime, indepe
 
 **Origins and acknowledgments:** This community-maintained downstream runtime originates from [Coding Tools MCP by xyTom](https://github.com/xyTom/coding-tools-mcp) and builds on [mybolide's Rust/Tauri desktop version](https://github.com/mybolide/coding-tools-mcp). Thanks to the original authors and all contributors. This downstream is independently maintained and released, not an official distribution. See the [upstream documentation](https://coding-tools-mcp.github.io/), [LICENSE](LICENSE), and [NOTICE](NOTICE).
 
-Command permissions: workspaces can inherit or override the global policy. Full command permissions (`dangerous`) bypass ordinary command allowlists, but do not grant host-terminal access or remove workspace path and dangerous-operation checks. Use `check_exec_environment` or `server_info` to inspect the effective mode, its source and allowlist enforcement. Distinguish missing programs (`COMMAND_NOT_FOUND`), denied commands and restricted paths. Currently `filesystem_scope` only supports `workspace`; see the [host-terminal design](docs/host-terminal-design.md) for the separate authorization proposal.
-
 <p align="center">
   <img src="docs/images/mcp-federation.svg" alt="Multiple AI harnesses access local, peer and Linux server workspaces through a single MCP gateway" width="920">
 </p>
@@ -42,6 +36,7 @@ Command permissions: workspaces can inherit or override the global policy. Full 
 
 | Feature | What it enables |
 | --- | --- |
+| **Guided setup and one-click connection** | Add a project, start MCP, detect local AI client configuration files, preview and add the connection, and verify from the AI conversation. Advanced settings are collapsed by default. |
 | **MCP-compatible harnesses** | Connect compatible clients such as Codex, Claude Code and Gemini using the native Rust `mcp-stdio` bridge or Streamable HTTP; web AI clients can use HTTPS MCP. |
 | **Multi-device federation** | Discover paired devices from one Global MCP endpoint and read, edit, run commands and test across macOS, Windows, Linux and network-connected cloud servers. |
 | **MCP aggregation & takeover** | Mount third-party Stdio, Streamable HTTP and Legacy SSE MCP servers behind one endpoint with mixed Direct (`{alias}__{tool}`) and 3-meta-tool Lazy Proxy modes, per-tool filtering, isolated secrets, 7-harness scanning, and backup-protected Aggregate & Replace. |
@@ -52,6 +47,7 @@ Command permissions: workspaces can inherit or override the global policy. Full 
 | **Native Computer Use** | Opt-in macOS screen observation, guarded pointer/keyboard input, peer forwarding, sensitive-action confirmation and emergency pause. |
 | **Linux headless** | Standalone x64 / ARM64 binary without GTK desktop dependencies, CLI, one-line installation, systemd and repository discovery. |
 | **Connectivity and governance** | OAuth, PKCE, DCR, Bearer, HMAC pairing, FRP / Cloudflare tunnels, tool auditing, health checks and a global Dashboard. |
+| **Temporary development previews** | After owner approval, AI chooses development HTTP ports behind the same HTTPS gateway. Up to five active mappings, ten minutes by default, with automatic expiry. |
 
 ## Connect once. Develop across your devices.
 
@@ -93,7 +89,7 @@ Stop maintaining duplicate `mcpServers` blocks across Codex, Claude Code, Cursor
 
 ### Aggregate & Replace: one-click takeover for 7 local harnesses
 
-In **Settings → Connection & Federation → MCP Aggregation Hub → Scan / JSON Import** (or via CLI), you can scan existing local client configs and opt into **Aggregate & Replace** to consolidate them safely:
+In **Settings → Advanced Settings → MCP Aggregation Hub → Import Existing MCPs** (or via CLI), scan local client configs and optionally enable **Aggregate & Replace**. Ordinary one-click connection adds Coding Tools MCP without replacing other services; aggregation and takeover remain separate, optional operations:
 
 <p align="center">
   <img src="docs/images/mcp-takeover-flow.svg" alt="Scan 7 local harnesses, preview diffs, back up original files, rewrite losslessly to one Coding Tools MCP entry, and restore with one click" width="920">
@@ -135,10 +131,12 @@ The runtime is independent of the upper-level model and harness. Reasoning and t
 
 ## Understand the workflow in 30 seconds
 
-1. Install the desktop app or Linux headless service and add project directories.
-2. Start Global MCP; pair devices and share workspaces for cross-device development.
-3. Connect an AI client using local stdio / HTTP or public HTTPS MCP.
-4. Call `workspace_list`, select a project with `workspace_select` or an explicit `workspace_id`, and start developing.
+1. Install the desktop app and follow the first-run guide to select a project (or use the Linux headless service on a server).
+2. Open **Connect AI Clients** in the sidebar and start MCP.
+3. Detect local clients, preview the configuration, and confirm the addition; manual snippets are available if no config is detected. Only remote web clients need public HTTPS access.
+4. Verify with `workspace_list` in the AI conversation, select the project, and start developing. For cross-device use, pair devices and share projects in **Device Management**.
+
+Daily development defaults to trusted commands (`trusted`) and native execution on the target device within the workspace policy. The project page offers a copyable project prompt, an Open Local Terminal action and code changes. Advanced command, PATH and tool profile settings are available on demand.
 
 [Full setup](#get-started-in-five-minutes) · [ChatGPT configuration](#mcp-connector) · [Linux deployment](docs/linux-headless.md) · [Detailed capabilities and architecture](docs/project-context.md)
 
@@ -172,15 +170,15 @@ Run with `sudo bash -s -- --service ...` for a system-level `systemd` unit (`/et
 
 ### 2. Add a project workspace
 
-1. Click **Add workspace** in the sidebar.
-2. Select the project root directory.
-3. Configure the workspace name and save it. The workspace remains available in the sidebar across conversations and restarts.
+1. Add a project from the first-run guide or the sidebar's **My Projects** section.
+2. Select the project root directory; the app creates the workspace automatically.
+3. The project remains available in the sidebar. Rename it in project settings. You can skip setup and resume it later from the Dashboard.
 
 ### 3. Configure local bridge, LAN pairing, or public tunnel
 
-- **Same Mac / local desktop hosts (recommended first)**: Open **Settings → MCP Connection** to use the local loopback endpoint (`http://127.0.0.1:<port>/mcp`), or use **Gemini App · MCP Connection → Local MCP** and click **Generate Credentials & Copy** to connect via the built-in native `mcp-stdio` bridge without any public tunnel.
-- **Cross-device LAN collaboration**: Under **Settings → MCP Connection → LAN Multi-Device Pairing**, scan or probe peers and pair with a 6-digit PIN to access `{device_id}:{workspace_id}` across macOS and Windows machines.
-- **Public remote access (ChatGPT / Gemini web / claude.ai / Grok)**: Configure public exposure under **Settings → MCP Connection**:
+- **Local desktop clients (recommended)**: Open **Connect AI Clients** and choose the local connection mode. Use loopback HTTP or the built-in native `mcp-stdio` bridge; no public tunnel is required.
+- **Cross-device LAN collaboration**: Discover and pair peers in **Device Management** using a six-digit PIN. Access authorized projects on the target device via `{device_id}:{workspace_id}`.
+- **Public remote access (ChatGPT / Gemini web / claude.ai / Grok)**: Choose the web/remote connection mode and expand advanced connection settings:
   - **Zero-setup default: Cloudflare Quick Tunnel.** Select Cloudflare Quick Tunnel to generate a `https://<random>.trycloudflare.com` public URL without an account (supports one-click forced restart in the UI). For long-term use, prefer FRP with a fixed subdomain or an external reverse proxy.
   - Install or detect `frpc` / `cloudflared` from **Settings → Network & Tools**.
   - Save the server, port, and token under **Settings → MCP Connection → FRP Server Configuration**, then select that profile and one subdomain in Global MCP Connection.
@@ -189,7 +187,7 @@ If you do not have an FRPS server yet, follow this [FRPS server installation gui
 
 ### 4. Start MCP
 
-Open Dashboard or **Settings → MCP Connection** and click **Start Global MCP**. The desktop client shows:
+Open **Connect AI Clients** and start the MCP service. The desktop client shows:
 
 - the single local MCP URL such as `http://127.0.0.1:28765/mcp`;
 - the public HTTPS MCP URL;
@@ -197,6 +195,8 @@ Open Dashboard or **Settings → MCP Connection** and click **Start Global MCP**
 - live logs and per-check health results (verifying local and public endpoints, OAuth metadata, and the MCP protected-resource document, with recent MCP request logs viewable directly in the desktop app).
 
 ### 5. Connect an AI client
+
+**Local one-click setup:** Detect existing configuration files for Codex, Claude Code, Claude Desktop, Cursor, Gemini CLI, Antigravity and OpenCode. Preview the addition and confirm to create an automatic backup before writing. Existing MCP services are preserved; conflicting names, invalid configuration and stale previews are rejected. Generate a manual client-specific snippet when a file is missing. Restore backups in the MCP Aggregation Hub. Compatibility depends on the actual client version.
 
 Beyond ChatGPT, any web client with a remote MCP connector can reach the same workspace — claude.ai, Grok, Gemini, and generic connectors included. See the [web chat connector matrix](docs/web-chat-connectors.md) for per-client configuration, authentication choices, and troubleshooting.
 
@@ -339,6 +339,10 @@ The advanced profile retains project-state and operation-history Harness capabil
 
 ## Permission and recovery model
 
+The global default is trusted commands (`trusted`); new workspaces inherit that policy. Existing custom settings are not reset. Full command permissions (`dangerous`) bypass ordinary allowlists but retain workspace and dangerous-operation checks. Inspect the effective policy with `check_exec_environment` or `server_info`. Currently `filesystem_scope` only supports `workspace`. Open Local Terminal is a user-initiated desktop action, not host-wide AI terminal access, which remains a [design proposal](docs/host-terminal-design.md).
+
+Classified high-risk commands require separate owner authorization in the desktop app: one minute by default, at most ten minutes. MCP `confirm=true` cannot grant it. Expiry, revocation or restart invalidates authorization and requests termination of associated direct child processes, without rolling back completed effects. Headless runtimes have no activation entry point yet. Command policy is not an OS sandbox.
+
 The project uses a Workspace-first permission model:
 
 - Normal files inside the Workspace can be read, created, modified, deleted, and executed.
@@ -348,6 +352,10 @@ The project uses a Workspace-first permission model:
 - Patch performs preflight validation and operation-local recovery; long-term recovery uses Git instead of full Workspace snapshots.
 
 > Windows child-process execution currently uses a `policy_only` boundary. The honest runtime value is `sandbox_enforced: false`; static command policy is not a complete OS filesystem sandbox.
+
+## AI-managed temporary port previews
+
+In **Settings → Advanced Settings → Permissions and Command Allowlist → Temporary Port Preview**, select the target device and maximum lease duration, then approve dynamic port selection without entering individual ports. AI manages links using `port_tunnel` with `create/list/status/close/capabilities`. Each gateway supports at most five active mappings, ten minutes by default (bounded by the configured maximum), up to 24 hours. Closing or expiring a mapping frees a slot; new mappings get fresh links and duplicate creation does not renew an existing lease. Remote devices require separate owner approval. Authentication, common sensitive-port restrictions, auditing and revocation remain in place. Anyone holding a preview link can access its service; use only trusted development environments. Address changes, gateway shutdown and restarts invalidate existing mappings. See the [port preview guide](docs/port-tunnel.md).
 
 ## Local development
 

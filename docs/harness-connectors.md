@@ -17,6 +17,12 @@ Codex、Claude Code、Gemini CLI、OpenCode 等属于可按其 MCP 能力接入�
 
 ## 2. 本机 stdio
 
+桌面端初次使用推荐从「工作台 → 开始使用」进入「连接 AI 客户端」。启动 MCP 后，点击「检测本机客户端」：识别已有的 Codex、Claude Code、Claude Desktop、Cursor、Gemini CLI、Antigravity 和 OpenCode 配置文件，预览新增项并确认写入。此操作仅添加 Coding Tools MCP，不移除原有服务；已有配置、同名冲突、无法解析或预览后发生变化的文件不会被覆盖。原文件会备份，可在 MCP 聚合中心的「配置备份与还原」恢复。未发现配置文件时，使用手动接入生成对应客户端的配置片段。
+
+全局默认可信命令策略（trusted），新工作区默认继承全局策略，在目标设备原生进程中执行工作区内命令；这不授予工作区外的整机终端权限，也不取消高风险命令的本地临时授权。已有用户的自定义权限不会被重置。
+
+工作区标题栏的「打开本机终端」可由桌面用户直接在项目目录打开系统终端，macOS 使用 Terminal，Windows 优先 Windows Terminal，Linux 使用已安装的图形终端。该入口仅用于用户手动操作，并不是 MCP 的整机命令执行授权。首次启动时若尚无项目，会展示可跳过的引导；完成客户端接入后可在工作台自行确认验证结果。
+
 1. 启动 Coding Tools MCP 的 Global MCP 服务。
 2. 在桌面端「Gemini App · MCP 连接」的 Local MCP 面板生成凭据并复制命令（OAuth 推荐）。
 3. 在支持 stdio 的 Harness 中注册服务器进程。以下为通用配置结构示意，客户端实际字段可能不同：
@@ -67,7 +73,7 @@ Codex、Claude Code、Gemini CLI、OpenCode 等属于可按其 MCP 能力接入�
 
 ## 6. 聚合外部 MCP（Upstream MCP Hub）
 
-无需在每个上层 AI 客户端中重复维护一套 `mcpServers`：在桌面端「应用设置 → 连接与多机互联 → MCP 聚合中心」或 Linux CLI（`coding-tools-mcp upstream add / import / test`）挂载其他 Stdio / Streamable HTTP / Legacy SSE MCP 后，所有连入本入口的客户端均可统一使用：
+无需在每个上层 AI 客户端中重复维护一套 `mcpServers`：在桌面端「应用设置 → 展开高级设置 → MCP 聚合中心」或 Linux CLI（`coding-tools-mcp upstream add / import / test`）挂载其他 Stdio / Streamable HTTP / Legacy SSE MCP 后，所有连入本入口的客户端均可统一使用。聚合中心默认展示常用操作，工具暴露模式与阈值等高级参数按需展开：
 
 - **直出模式（`direct`）**：上游工具自动带 `{alias}__{tool}` 前缀（自动去重如 `lightisle_get_health → lightisle__get_health`）并归一化为跨模型兼容的 ≤64 字符名称直接进入 `tools/list`，适合少量高频工具；
 - **懒加载代理模式（`proxy`）与按工具置顶直出**：默认自动为每个代理上游生成 1 个轻量专属门面工具 `{alias}__mcp`（支持 `action: search | call`，让 Antigravity / Claude Code 等按工具名懒加载的宿主一眼发现服务并少一轮往返），同时保留 `mcp_upstream_list`、`mcp_upstream_tools`、`mcp_upstream_call` 跨服检索（描述与 `initialize.instructions` 动态列出已挂载上游）；并可在代理模式下把少量高频工具**置顶直出**（CLI：`coding-tools-mcp upstream tools <alias> --pin <tool>`），其余工具继续按需代理；
