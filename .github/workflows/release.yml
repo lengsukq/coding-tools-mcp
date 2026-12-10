@@ -359,8 +359,15 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          files=(dist/windows/*.exe dist/macos/*.dmg dist/linux-headless/*.tar.gz dist/linux-headless/SHA256SUMS.txt dist/linux-desktop/deb/*.deb dist/linux-desktop/appimage/*.AppImage)
-          (( ${#files[@]} > 0 ))
+          files=()
+          for candidate in dist/windows/*.exe dist/macos/*.dmg dist/linux-headless/*.tar.gz dist/linux-headless/SHA256SUMS.txt dist/linux-desktop/deb/*.deb dist/linux-desktop/appimage/*.AppImage; do
+            [[ -f "$candidate" ]] || continue
+            files+=("$candidate")
+          done
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::No verified release assets found."
+            exit 1
+          fi
           {
             echo 'files<<EOF'
             printf '%s\n' "${files[@]}"
