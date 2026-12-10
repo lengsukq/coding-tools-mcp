@@ -272,3 +272,60 @@ fn legacy_grep_calls_are_mapped_to_the_public_grep_text_tool() {
     assert!(response.get("error").is_none());
     assert_eq!(response["result"]["structuredContent"]["ok"], true);
 }
+
+#[cfg(unix)]
+#[test]
+fn agent_dispatch_mcp_queues_without_executing_or_disclosing_prompt() {
+    let state =
+        Arc::new(test_context().with_registered_workspace_id("registered-test-workspace".into()));
+    let scope = state.harness.store_root().join("agent-dispatch");
+    fs::create_dir_all(&scope).unwrap();
+    fs::write(
+        scope.join("templates.json"),
+        json!({
+            "workspaces": { (state.workspace.root().to_string_lossy().to_string()): ["fixture"] },
+            "templates": { "fixture": { "program": "/bin/cat" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let catalog = handle_request(
+        &state,
+        &json!({"jsonrpc":"2.0","id":10,"method":"tools/list"}),
+    );
+    assert!(catalog["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "agent_dispatch"));
+
+    let call = |args| {
+        handle_request(
+            &state,
+            &json!({
+                "jsonrpc":"2.0","id":11,"method":"tools/call",
+                "params":{"name":"agent_dispatch","arguments":args}
+            }),
+        )
+    };
+    assert_eq!(
+        call(json!({"action":"list"}))["result"]["structuredContent"]["executors"],
+        json!(["fixture"])
+    );
+    let request =
+        json!({"action":"submit","executor":"fixture","objective":"Private fixture task"});
+    let queued = call(request.clone());
+    let job = &queued["result"]["structuredContent"];
+    assert_eq!(job["status"], "pending");
+    assert_eq!(job["local_approval_required"], true);
+    assert!(!queued.to_string().contains("Private fixture task"));
+    let query = call(json!({"action":"status","run_id":job["run_id"]}));
+    assert_eq!(query["result"]["structuredContent"]["status"], "pending");
+    assert_eq!(call(request)["result"]["isError"], true);
+
+    let untrusted = call(
+        json!({"action":"submit","executor":"fixture","objective":"x","args":["-c", "echo unsupported"]}),
+    );
+    assert_eq!(untrusted["result"]["isError"], true);
+}

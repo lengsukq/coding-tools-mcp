@@ -5,6 +5,7 @@ mod agent_context;
 mod app_state;
 pub mod async_rt;
 mod auth;
+mod agent_dispatch;
 pub mod cli;
 #[cfg(feature = "desktop-ui")]
 mod commands;

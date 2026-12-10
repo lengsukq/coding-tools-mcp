@@ -93,7 +93,7 @@ impl ExecSession {
         }
     }
 
-    pub async fn spawn_readers(self: &Arc<Self>) {
+    pub async fn spawn_readers(self: &Arc<Self>, write_lease: Option<std::fs::File>) {
         let (stdout, stderr, child_opt) = {
             let mut guard = self.child.lock().await;
             let stdout = guard.as_mut().and_then(|child| child.stdout.take());
@@ -118,6 +118,7 @@ impl ExecSession {
         if let Some(child) = child_opt {
             let session = Arc::clone(self);
             tokio::spawn(async move {
+                let _write_lease = write_lease;
                 session.watch_child_exit(child).await;
             });
         }

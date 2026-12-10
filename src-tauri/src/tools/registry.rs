@@ -45,6 +45,14 @@ macro_rules! tool_definitions {
 
 pub const P0_TOOLS: &[ToolDefinition] = tool_definitions![
     (
+        "agent_dispatch",
+        "Local CLI handoff",
+        "List enabled CLI templates, submit a coding task for local approval, or inspect the status of the current run by ID. Cannot execute until an operator approves in the host terminal. The server never accepts an executable, shell string, environment, or filesystem root here.",
+        false,
+        false,
+        false,
+    ),
+    (
         "harness_status",
         "Harness status",
         "Return durable task, workspace, capability, and recovery status.",
@@ -523,7 +531,8 @@ mod tests {
             .collect();
         let unique: HashSet<_> = names.iter().copied().collect();
 
-        assert_eq!(tools.len(), 39);
+        assert_eq!(tools.len(), 40);
+        assert!(names.contains(&"agent_dispatch"));
         assert_eq!(unique.len(), tools.len());
         assert!(names.contains(&"history_manage"));
         assert!(names.contains(&"planning_manage"));
@@ -564,7 +573,8 @@ mod tests {
             .map(|tool| tool["name"].as_str().expect("tool name"))
             .collect();
 
-        assert_eq!(names.len(), 21);
+        assert_eq!(names.len(), 22);
+        assert!(names.contains(&"agent_dispatch"));
         assert!(names.contains(&"read_file"));
         assert!(names.contains(&"apply_patch"));
         assert!(names.contains(&"exec_command"));

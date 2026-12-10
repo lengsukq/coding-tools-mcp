@@ -59,6 +59,7 @@ impl ToolProfile {
 /// also exposing the Stable Tool API v2 managers so MCP clients can migrate
 /// without a flag day.
 pub const CORE_TOOLS: &[&str] = &[
+    "agent_dispatch",
     "server_info",
     "change_review",
     "history_manage",
@@ -104,6 +105,7 @@ pub const CORE_TOOLS: &[&str] = &[
 /// API v2 managers while moving lifecycle-specific compatibility tools, skills,
 /// harness internals, and permission helpers to legacy/advanced profiles.
 pub const COMPACT_TOOLS: &[&str] = &[
+    "agent_dispatch",
     "server_info",
     "change_review",
     "history_manage",

@@ -43,6 +43,7 @@
 
 - [Linux 无头模式与服务器部署指南](./linux-headless.md)
 - [通用 Harness 与本地 MCP 接入指南](./harness-connectors.md)
+- [通过 MCP 派单给本地 CLI](./agent-dispatch.md)
 - [网页 Chat 客户端接入矩阵](./web-chat-connectors.md)
 - [临时端口穿透](./port-tunnel.md)
 - [整机 AI 终端授权设计（尚未实现）](./host-terminal-design.md)

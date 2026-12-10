@@ -68,6 +68,9 @@ pub(super) fn policy_tool_err(err: PolicyError) -> Value {
 }
 
 pub(super) fn mutating_tool_call(name: &str, args: &Value) -> bool {
+    if name == "agent_dispatch" {
+        return !crate::agent_dispatch::read_only_request(args);
+    }
     if name == "history_session_validate" {
         return args.get("repair").and_then(Value::as_bool).unwrap_or(false);
     }

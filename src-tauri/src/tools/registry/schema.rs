@@ -471,6 +471,17 @@ fn file_schema(name: &str) -> Option<Value> {
 
 fn exec_schema(name: &str) -> Option<Value> {
     match name {
+        "agent_dispatch" => Some(json!({
+            "type": "object",
+            "properties": {
+                "action": { "enum": ["list", "submit", "status"] },
+                "executor": { "type": "string", "description": "Exact locally enabled template ID, for submit" },
+                "objective": { "type": "string", "description": "Plain coding task, for submit", "maxLength": 16384 },
+                "run_id": { "type": "string", "description": "Run ID returned by submit, for status" }
+            },
+            "required": ["action"],
+            "additionalProperties": false
+        })),
         "exec_command" => Some(json!({
             "type": "object",
             "properties": {

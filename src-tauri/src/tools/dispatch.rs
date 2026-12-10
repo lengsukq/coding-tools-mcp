@@ -30,6 +30,14 @@ use ledger::{
 /// 策略校验、分发、错误格式在此统一，传输层不得另做执行前校验。
 pub fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Value {
     let effective_args = apply_default_cwd(ctx, name, args);
+    let _write_lease = if name != "agent_dispatch" && mutating_tool_call(name, &effective_args) {
+        match crate::agent_dispatch::mcp_write_lease(&ctx.harness) {
+            Ok(lease) => lease,
+            Err(error) => return tool_err(error),
+        }
+    } else {
+        None
+    };
     let planning_state = match prepare_planning_stage(ctx, name, &effective_args) {
         Ok(state) => state,
         Err(output) => return output,

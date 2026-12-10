@@ -22,6 +22,7 @@ pub fn is_cli_subcommand(arg: &str) -> bool {
             | "workspace"
             | "ws"
             | "upstream"
+            | "agent"
             | "lan"
             | "config"
             | "service"
@@ -78,6 +79,8 @@ COMMANDS:
   upstream list | add | remove | enable | disable | mode | test | sync | tools | import
                             管理聚合的上游 MCP 服务（Stdio / Streamable HTTP / SSE）
 
+  agent --help              管理本地 CLI 模板与逐单确认
+
   service install | uninstall | status | print
                             管理 Linux systemd --user 开机常驻后台服务
 
@@ -131,6 +134,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             "reload" => daemon::cmd_reload().await,
             "workspace" | "ws" => workspace_cmd::cmd_workspace(rest).await,
             "upstream" => upstream_cmd::cmd_upstream(rest).await,
+            "agent" => crate::agent_dispatch::cli(rest).await,
             "lan" => lan_config_cmd::cmd_lan(rest).await,
             "config" => lan_config_cmd::cmd_config(rest).await,
             "service" => systemd_cmd::cmd_service(rest),

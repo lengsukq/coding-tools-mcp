@@ -45,6 +45,7 @@ pub struct ToolContext {
     pub skills: Vec<SkillEntry>,
     pub agent_context: Option<AgentContextRuntimeConfig>,
     pub harness: Harness,
+    pub(crate) registered_workspace_id: Option<String>,
     default_cwd: Mutex<PathBuf>,
     pub sessions: Arc<SessionStore>,
     usage: Arc<ServiceUsage>,
@@ -102,6 +103,7 @@ impl ToolContext {
             skills: Vec::new(),
             agent_context: None,
             harness,
+            registered_workspace_id: None,
             default_cwd: Mutex::new(root),
             sessions,
             usage: Arc::new(ServiceUsage::default()),
@@ -121,6 +123,11 @@ impl ToolContext {
             ToolProfile::Core,
             harness_root,
         )
+    }
+
+    pub(crate) fn with_registered_workspace_id(mut self, id: String) -> Self {
+        self.registered_workspace_id = Some(id);
+        self
     }
 
     pub fn with_agent_runtime(

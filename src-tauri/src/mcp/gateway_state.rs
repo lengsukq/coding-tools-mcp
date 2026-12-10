@@ -326,6 +326,7 @@ impl GatewayState {
                 profile.runtime.tool_profile.clone(),
             )
             .map_err(|message| GatewayError::invalid("WORKSPACE_UNAVAILABLE", message))?
+            .with_registered_workspace_id(profile.id.clone())
             .with_agent_runtime(executable_paths, ai_instructions)
             .with_agent_context(agent_context)
             .with_history_config(

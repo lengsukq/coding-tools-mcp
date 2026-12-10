@@ -50,6 +50,7 @@ async fn spawn_session(
     tty: bool,
     env_vars: &[(String, String)],
 ) -> Result<Arc<ExecSession>, WorkspaceError> {
+    let write_lease = crate::agent_dispatch::mcp_write_lease(&ctx.harness)?;
     let search_path = ctx.executable_path_env();
     let (program, args) = parse_and_resolve(
         cmd,
@@ -96,7 +97,7 @@ async fn spawn_session(
     let session = ctx
         .sessions
         .insert(ExecSession::new_with_mode(child, tty).with_high_risk_grant(grant.clone()));
-    session.spawn_readers().await;
+    session.spawn_readers(write_lease).await;
     if let Some((deadline, mut cancel)) = grant {
         let guarded = session.clone();
         tokio::spawn(async move {
@@ -334,6 +335,32 @@ fn merge_exec_result(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_session_retains_workspace_lease_until_process_exits() {
+        let workspace = tempdir().unwrap();
+        let storage = tempdir().unwrap();
+        let context =
+            ToolContext::for_test(workspace.path().into(), storage.path().into()).unwrap();
+        let session = spawn_session(&context, "cat", workspace.path(), true, &[])
+            .await
+            .unwrap();
+        assert!(crate::agent_dispatch::workspace_lease(&context.harness, true).is_err());
+
+        // Without initial input cat remains alive; stop it through the real session path.
+        session.kill_and_wait().await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if crate::agent_dispatch::workspace_lease(&context.harness, true).is_ok() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("child lifetime lease released");
+    }
 
     #[tokio::test]
     async fn wait_for_command_wakes_via_notify_without_long_delay() {

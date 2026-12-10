@@ -17,6 +17,7 @@ pub(super) fn execute_tool(
 ) -> WorkspaceResult<Value> {
     let ws = &ctx.workspace;
     match name {
+        "agent_dispatch" => crate::agent_dispatch::call(ctx, args),
         "history_manage" => manage::history_manage(ctx, args),
         "planning_manage" => manage::planning_manage(ctx, args),
         "task_manage" => manage::task_manage(ctx, args),
