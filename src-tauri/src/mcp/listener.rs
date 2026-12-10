@@ -648,6 +648,38 @@ async fn mcp_post(
         return rejected;
     }
 
+    // Validate and pin the explicit transport session before any tool-specific
+    // dispatch (including port previews and Computer Use). An expired session
+    // must never reach a side effect or be silently replaced by a new session.
+    let _transport_lease = if let Some(header) = headers.get(MCP_SESSION_HEADER) {
+        let lease = header
+            .to_str()
+            .ok()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .and_then(|id| state.gateway.sessions.begin_request(id));
+        match lease {
+            Some(lease) => Some(lease),
+            None => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": body.get("id").cloned().unwrap_or(Value::Null),
+                        "error": {
+                            "code": -32602,
+                            "message": "MCP session 不存在或已过期。请重新建立 MCP 连接。",
+                            "data": { "reason": "MCP_SESSION_INVALID", "retryable": false }
+                        }
+                    })),
+                )
+                    .into_response()
+            }
+        }
+    } else {
+        None
+    };
+
     let meta = RpcRequestMeta::from_body_with_len(&body, request_bytes);
     // Only the verified HTTP ingress may manage preview capabilities. Raw
     // workspace dispatch and caller-provided metadata cannot grant authority.

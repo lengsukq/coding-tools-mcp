@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio::task::JoinSet;
 
 use super::auth::load_bearer_token;
@@ -14,6 +14,7 @@ use super::MCP_SESSION_HEADER;
 
 const MAX_IN_FLIGHT_REQUESTS: usize = 32;
 const MAX_SSE_BUFFER_BYTES: usize = 256 * 1024;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(super) struct BridgeState {
     pub(super) client: reqwest::Client,
@@ -21,6 +22,38 @@ pub(super) struct BridgeState {
     pub(super) auth_file: Option<PathBuf>,
     pub(super) bearer_token: RwLock<Option<String>>,
     pub(super) session_id: RwLock<Option<String>>,
+    pub(super) recovery: Mutex<RecoveryState>,
+    pub(super) selection_gate: RwLock<()>,
+}
+
+#[derive(Default)]
+pub(super) struct RecoveryState {
+    initialize: Option<Value>,
+    protocol_version: Option<String>,
+    workspace_selection: Option<Value>,
+    selection_revision: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SessionSnapshot {
+    id: Option<String>,
+    protocol_version: Option<String>,
+    selection_revision: u64,
+}
+
+impl SessionSnapshot {
+    fn same_transport(&self, other: &Self) -> bool {
+        self.id == other.id && self.protocol_version == other.protocol_version
+    }
+}
+
+async fn snapshot(state: &BridgeState) -> SessionSnapshot {
+    let recovery = state.recovery.lock().await;
+    SessionSnapshot {
+        id: state.session_id.read().await.clone(),
+        protocol_version: recovery.protocol_version.clone(),
+        selection_revision: recovery.selection_revision,
+    }
 }
 
 pub(super) async fn forward_process_stdio(state: Arc<BridgeState>) -> Result<(), String> {
@@ -114,7 +147,9 @@ pub(super) async fn forward_line_channel(
 
         // Run `initialize` synchronously before subsequent stdin lines so `Mcp-Session-Id`
         // is captured even when a client pipelines `notifications/initialized` right behind it.
-        if is_initialize_request(&message) {
+        if is_initialize_request(&message)
+            || extract_request_method(&message) == Some("notifications/initialized")
+        {
             let supports_list_changed =
                 process_message(Arc::clone(&state), message, out_tx.clone()).await;
             if supports_list_changed && sse_task.is_none() {
@@ -213,8 +248,8 @@ async fn process_message(
 async fn send_mcp_sse_get(
     state: &BridgeState,
     bearer_token: Option<&str>,
+    session: &SessionSnapshot,
 ) -> Result<reqwest::Response, String> {
-    let session = state.session_id.read().await.clone();
     let mut request = state
         .client
         .get(&state.endpoint)
@@ -222,8 +257,11 @@ async fn send_mcp_sse_get(
     if let Some(token) = bearer_token {
         request = request.header(AUTHORIZATION, format!("Bearer {token}"));
     }
-    if let Some(session_id) = session {
+    if let Some(session_id) = &session.id {
         request = request.header(MCP_SESSION_HEADER, session_id);
+    }
+    if let Some(version) = &session.protocol_version {
+        request = request.header("MCP-Protocol-Version", version);
     }
     request
         .send()
@@ -237,8 +275,22 @@ async fn run_sse_notification_loop(state: Arc<BridgeState>, out_tx: mpsc::Unboun
         if out_tx.is_closed() {
             return;
         }
+        let mut session = snapshot(&state).await;
+        if session.id.is_none()
+            && session.protocol_version.is_none()
+            && state.recovery.lock().await.initialize.is_some()
+        {
+            match recover_session(&state, &session).await {
+                Ok(recovered) => session = recovered,
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                    backoff_secs = (backoff_secs * 2).min(10);
+                    continue;
+                }
+            }
+        }
         let current_token = state.bearer_token.read().await.clone();
-        let mut resp = match send_mcp_sse_get(&state, current_token.as_deref()).await {
+        let mut resp = match send_mcp_sse_get(&state, current_token.as_deref(), &session).await {
             Ok(r) => r,
             Err(_) => {
                 tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
@@ -251,7 +303,7 @@ async fn run_sse_notification_loop(state: Arc<BridgeState>, out_tx: mpsc::Unboun
             let refreshed = load_bearer_token(state.auth_file.as_deref());
             if refreshed.is_some() && refreshed != current_token {
                 *state.bearer_token.write().await = refreshed.clone();
-                match send_mcp_sse_get(&state, refreshed.as_deref()).await {
+                match send_mcp_sse_get(&state, refreshed.as_deref(), &session).await {
                     Ok(r) => resp = r,
                     Err(_) => {
                         tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
@@ -265,6 +317,12 @@ async fn run_sse_notification_loop(state: Arc<BridgeState>, out_tx: mpsc::Unboun
         }
 
         let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND && session.id.is_some() {
+            let _ = recover_session(&state, &session).await;
+            tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+            backoff_secs = (backoff_secs * 2).min(10);
+            continue;
+        }
         if matches!(
             status,
             reqwest::StatusCode::METHOD_NOT_ALLOWED
@@ -286,11 +344,23 @@ async fn run_sse_notification_loop(state: Arc<BridgeState>, out_tx: mpsc::Unboun
 
         // Connected cleanly: reset reconnect backoff and stream SSE frames incrementally.
         backoff_secs = 1;
-        if !stream_sse_notifications(resp, &out_tx).await {
-            return;
+        tokio::select! {
+            keep = stream_sse_notifications(resp, &out_tx) => {
+                if !keep { return; }
+            }
+            _ = wait_for_session_change(&state, &session) => continue,
         }
         tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
         backoff_secs = (backoff_secs * 2).min(10);
+    }
+}
+
+async fn wait_for_session_change(state: &BridgeState, session: &SessionSnapshot) {
+    loop {
+        if !snapshot(state).await.same_transport(session) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
@@ -349,46 +419,269 @@ fn forward_sse_notification_payload(raw: &str, out_tx: &mpsc::UnboundedSender<St
     out_tx.send(value.to_string()).is_ok()
 }
 
-async fn post_with_auth_retry(state: &BridgeState, message: &Value) -> Result<Vec<Value>, String> {
-    let current_token = state.bearer_token.read().await.clone();
-    let response = send_mcp_post(state, message, current_token.as_deref()).await?;
+// A recovery handshake is private to the HTTP side. Only the original
+// host request's response is written to stdout.
+struct PostResult {
+    session_id: Option<String>,
+    messages: Vec<Value>,
+    expired: bool,
+}
 
+async fn post_with_auth_retry(state: &BridgeState, message: &Value) -> Result<Vec<Value>, String> {
+    if is_initialize_request(message) {
+        let _selection_guard = state.selection_gate.write().await;
+        let mut recovery = state.recovery.lock().await;
+        recovery.selection_revision = recovery.selection_revision.wrapping_add(1);
+        *state.session_id.write().await = None;
+        recovery.protocol_version = None;
+        recovery.workspace_selection = None;
+        recovery.initialize = None;
+        let fresh = SessionSnapshot {
+            id: None,
+            protocol_version: None,
+            selection_revision: recovery.selection_revision,
+        };
+        let result = handshake_post(state, message, &fresh).await?;
+        if let Some(version) = initialize_version(&result.messages) {
+            recovery.initialize = Some(message.clone());
+            recovery.protocol_version = Some(version);
+            *state.session_id.write().await = result.session_id;
+        }
+        return Ok(result.messages);
+    }
+
+    // Serialize workspace selections so the cached selection has the same
+    // ordering as the successful server-side selections.
+    let selection = message.pointer("/params/name").and_then(Value::as_str)
+        == Some("workspace_select")
+        && extract_request_method(message) == Some("tools/call");
+    let _selection_guard = if selection {
+        Some(state.selection_gate.write().await)
+    } else {
+        None
+    };
+    let mut session = snapshot(state).await;
+    // Hold a shared gate only for recovery/replay, not for ordinary long-running
+    // tool calls. An intervening workspace selection invalidates stale replays.
+    let mut replay_guard = None;
+    if session.id.is_none()
+        && session.protocol_version.is_none()
+        && state.recovery.lock().await.initialize.is_some()
+    {
+        if !selection {
+            replay_guard = Some(state.selection_gate.read().await);
+        }
+        session = recover_session_inner(state, &session, true).await?;
+        if extract_request_method(message) == Some("notifications/initialized") {
+            return Ok(Vec::new());
+        }
+    }
+    let mut result = match post_rpc(state, message, &session).await {
+        Ok(result) => result,
+        Err(error) => {
+            if selection {
+                invalidate_selection(state).await;
+            }
+            return Err(error);
+        }
+    };
+    if result.expired {
+        if !selection && replay_guard.is_none() {
+            replay_guard = Some(state.selection_gate.read().await);
+        }
+        session = recover_session_inner(state, &session, true).await?;
+        if extract_request_method(message) == Some("notifications/initialized") {
+            return Ok(Vec::new());
+        }
+        // Retry only a rejection that proves the request did not execute.
+        // Never replay network failures or arbitrary JSON-RPC errors.
+        result = match post_rpc(state, message, &session).await {
+            Ok(result) => result,
+            Err(error) => {
+                if selection {
+                    invalidate_selection(state).await;
+                }
+                return Err(error);
+            }
+        };
+        if result.expired {
+            return Err("MCP session expired again after recovery".into());
+        }
+    }
+    if selection && tool_succeeded(&result.messages) {
+        let mut recovery = state.recovery.lock().await;
+        if *state.session_id.read().await == session.id {
+            recovery.workspace_selection = Some(message.clone());
+            recovery.selection_revision = recovery.selection_revision.wrapping_add(1);
+        }
+    }
+    drop(replay_guard);
+    Ok(result.messages)
+}
+
+// A lost response to workspace_select is ambiguous: the server may have
+// changed its selection. Never restore an older workspace after that.
+async fn invalidate_selection(state: &BridgeState) {
+    let mut recovery = state.recovery.lock().await;
+    recovery.workspace_selection = None;
+    recovery.selection_revision = recovery.selection_revision.wrapping_add(1);
+}
+
+fn initialize_version(messages: &[Value]) -> Option<String> {
+    messages.iter().find_map(|message| {
+        message
+            .pointer("/result/protocolVersion")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })
+}
+
+fn tool_succeeded(messages: &[Value]) -> bool {
+    messages.iter().any(|message| {
+        message
+            .pointer("/result/structuredContent/ok")
+            .and_then(Value::as_bool)
+            == Some(true)
+            && message.pointer("/result/isError").and_then(Value::as_bool) != Some(true)
+    })
+}
+
+async fn recover_session(
+    state: &BridgeState,
+    failed: &SessionSnapshot,
+) -> Result<SessionSnapshot, String> {
+    let _selection_guard = state.selection_gate.read().await;
+    recover_session_inner(state, failed, false).await
+}
+
+async fn recover_session_inner(
+    state: &BridgeState,
+    failed: &SessionSnapshot,
+    enforce_selection_revision: bool,
+) -> Result<SessionSnapshot, String> {
+    let mut recovery = state.recovery.lock().await;
+    if enforce_selection_revision && recovery.selection_revision != failed.selection_revision {
+        return Err(
+            "MCP workspace selection changed during session expiry; retry the request explicitly"
+                .into(),
+        );
+    }
+    let current = SessionSnapshot {
+        id: state.session_id.read().await.clone(),
+        protocol_version: recovery.protocol_version.clone(),
+        selection_revision: recovery.selection_revision,
+    };
+    // Another concurrent request may already have replaced the expired ID.
+    if !current.same_transport(failed) && current.protocol_version.is_some() {
+        return Ok(current);
+    }
+    let mut initialize = recovery.initialize.clone().ok_or_else(|| {
+        "MCP session recovery requires a successful host initialize request".to_string()
+    })?;
+    initialize["id"] = json!(format!("bridge-reinitialize-{}", uuid::Uuid::new_v4()));
+    *state.session_id.write().await = None;
+    recovery.protocol_version = None;
+    let fresh = SessionSnapshot {
+        id: None,
+        protocol_version: None,
+        selection_revision: recovery.selection_revision,
+    };
+    let response = handshake_post(state, &initialize, &fresh).await?;
+    let version = initialize_version(&response.messages)
+        .ok_or_else(|| "MCP session recovery initialize failed".to_string())?;
+    let new_session = SessionSnapshot {
+        id: response.session_id,
+        protocol_version: Some(version),
+        selection_revision: recovery.selection_revision,
+    };
+    let notification = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    let initialized = handshake_post(state, &notification, &new_session).await?;
+    if initialized.expired
+        || initialized
+            .messages
+            .iter()
+            .any(|m| m.get("error").is_some())
+    {
+        return Err("MCP session recovery initialized notification failed".into());
+    }
+
+    // Re-establish only a previously confirmed workspace, never guess a
+    // default or transfer a Computer Use capability to the new session.
+    if let Some(mut selection) = recovery.workspace_selection.clone() {
+        selection["id"] = json!(format!("bridge-workspace-{}", uuid::Uuid::new_v4()));
+        let selected = handshake_post(state, &selection, &new_session).await?;
+        if selected.expired {
+            return Err("MCP session expired while restoring the previous workspace".into());
+        }
+        if !tool_succeeded(&selected.messages) {
+            // The workspace may have been removed. Do not trap the bridge in
+            // a permanent recovery loop or silently run against another one.
+            recovery.workspace_selection = None;
+            recovery.selection_revision = recovery.selection_revision.wrapping_add(1);
+            recovery.protocol_version = new_session.protocol_version.clone();
+            *state.session_id.write().await = new_session.id.clone();
+            return Err("MCP session recovery could not restore the previous workspace; reconnect or select it again".into());
+        }
+    }
+    recovery.protocol_version = new_session.protocol_version.clone();
+    *state.session_id.write().await = new_session.id.clone();
+    Ok(new_session)
+}
+
+async fn handshake_post(
+    state: &BridgeState,
+    message: &Value,
+    session: &SessionSnapshot,
+) -> Result<PostResult, String> {
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, post_rpc(state, message, session))
+        .await
+        .map_err(|_| "MCP session handshake timed out".to_string())?
+}
+
+async fn post_rpc(
+    state: &BridgeState,
+    message: &Value,
+    session: &SessionSnapshot,
+) -> Result<PostResult, String> {
+    let current_token = state.bearer_token.read().await.clone();
+    let mut response = send_mcp_post(state, message, current_token.as_deref(), session).await?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         let refreshed_token = load_bearer_token(state.auth_file.as_deref());
         if refreshed_token.is_some() && refreshed_token != current_token {
             *state.bearer_token.write().await = refreshed_token.clone();
-            let retry_response = send_mcp_post(state, message, refreshed_token.as_deref()).await?;
-            return decode_mcp_http_response(state, retry_response).await;
+            response = send_mcp_post(state, message, refreshed_token.as_deref(), session).await?;
         }
-        return Err(format!(
-            "Authentication failed (HTTP 401) at {}. Click \"Prepare Local Bridge\" in Coding Tools MCP and retry.",
-            state.endpoint
-        ));
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(format!(
+                "Authentication failed (HTTP 401) at {}. Click \"Prepare Local Bridge\" in Coding Tools MCP and retry.",
+                state.endpoint
+            ));
+        }
     }
-
-    decode_mcp_http_response(state, response).await
+    decode_mcp_http_response(response, session.id.is_some()).await
 }
 
 async fn send_mcp_post(
     state: &BridgeState,
     message: &Value,
     bearer_token: Option<&str>,
+    session: &SessionSnapshot,
 ) -> Result<reqwest::Response, String> {
-    let session = state.session_id.read().await.clone();
     let mut request = state
         .client
         .post(&state.endpoint)
         .header(ACCEPT, "application/json, text/event-stream")
         .header(CONTENT_TYPE, "application/json")
         .json(message);
-
     if let Some(token) = bearer_token {
         request = request.header(AUTHORIZATION, format!("Bearer {token}"));
     }
-    if let Some(session_id) = session {
+    if let Some(session_id) = &session.id {
         request = request.header(MCP_SESSION_HEADER, session_id);
     }
-
+    if let Some(version) = &session.protocol_version {
+        request = request.header("MCP-Protocol-Version", version);
+    }
     request.send().await.map_err(|err| {
         format!(
             "Unable to reach Coding Tools MCP at {} (ensure Global MCP is running): {err}",
@@ -398,32 +691,34 @@ async fn send_mcp_post(
 }
 
 async fn decode_mcp_http_response(
-    state: &BridgeState,
     response: reqwest::Response,
-) -> Result<Vec<Value>, String> {
-    if let Some(session_value) = response
+    had_session: bool,
+) -> Result<PostResult, String> {
+    let session_id = response
         .headers()
         .get(MCP_SESSION_HEADER)
         .and_then(|val| val.to_str().ok())
         .map(str::trim)
         .filter(|val| !val.is_empty())
-    {
-        *state.session_id.write().await = Some(session_value.to_string());
-    }
-
+        .map(str::to_string);
     let status = response.status();
+    if had_session && status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(PostResult {
+            session_id: None,
+            messages: Vec::new(),
+            expired: true,
+        });
+    }
     let content_type = response
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|val| val.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
-
     let body = response
         .text()
         .await
         .map_err(|err| format!("Failed reading MCP HTTP response body: {err}"))?;
-
     if !status.is_success() {
         let preview = body.trim();
         let detail = if preview.is_empty() {
@@ -433,8 +728,25 @@ async fn decode_mcp_http_response(
         };
         return Err(format!("MCP server returned {detail}"));
     }
-
-    extract_jsonrpc_messages(&content_type, &body)
+    let messages = extract_jsonrpc_messages(&content_type, &body)?;
+    // Backward compatibility with the old gateway's HTTP 200 rejection.
+    // Only a single explicit invalid-session RPC error is safe to replay.
+    let expired = had_session
+        && messages.len() == 1
+        && messages[0].pointer("/error/code").and_then(Value::as_i64) == Some(-32602)
+        && messages[0]
+            .pointer("/error/data/reason")
+            .and_then(Value::as_str)
+            == Some("MCP_SESSION_INVALID")
+        && messages[0]
+            .pointer("/error/data/retryable")
+            .and_then(Value::as_bool)
+            == Some(false);
+    Ok(PostResult {
+        session_id,
+        messages,
+        expired,
+    })
 }
 
 pub(super) fn extract_jsonrpc_messages(

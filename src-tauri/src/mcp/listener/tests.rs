@@ -468,6 +468,7 @@ async fn http_transport_issues_and_requires_server_owned_sessions() {
         .await
         .expect("forged session request");
     assert!(forged.headers().get(super::MCP_SESSION_HEADER).is_none());
+    assert_eq!(forged.status(), reqwest::StatusCode::NOT_FOUND);
     let forged_body: serde_json::Value = forged.json().await.expect("forged response");
     assert_eq!(
         forged_body["error"]["data"]["reason"],
@@ -595,9 +596,8 @@ async fn stateless_computer_use_requires_capability_and_never_trusts_metadata() 
         "COMPUTER_SESSION_REQUIRED"
     );
 
-    // A rotating/stale client header cannot authenticate an observation,
-    // but it must not prevent an explicit, newly approved request either.
-    let forged_header: serde_json::Value = client
+    // A stale explicit transport ID is rejected before Computer Use dispatch.
+    let forged_header = client
         .post(&url)
         .header(super::MCP_SESSION_HEADER, "stale-client-session")
         .json(&json!({
@@ -607,15 +607,24 @@ async fn stateless_computer_use_requires_capability_and_never_trusts_metadata() 
         }))
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    let token = forged_header["result"]["structuredContent"]["session_token"]
-        .as_str()
-        .expect("stale header uses explicit stateless capability instead");
-    let stopped_again: serde_json::Value = call(
+    assert_eq!(forged_header.status(), reqwest::StatusCode::NOT_FOUND);
+    let requested_again: serde_json::Value = call(
         9,
+        "computer_session",
+        json!({"action":"request", "scope":"observe"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let token = requested_again["result"]["structuredContent"]["session_token"]
+        .as_str()
+        .expect("stateless capability still works without a stale header");
+    let stopped_again: serde_json::Value = call(
+        10,
         "computer_session",
         json!({"action":"stop", "session_token":token}),
     )
@@ -693,7 +702,7 @@ async fn http_host_metadata_session_keeps_workspace_selection_without_transport_
 }
 
 #[tokio::test]
-async fn initialize_replaces_client_supplied_session_id() {
+async fn initialize_rejects_stale_header_then_issues_fresh_session() {
     let app = build_router(test_listener_state());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -714,11 +723,10 @@ async fn initialize_replaces_client_supplied_session_id() {
         .send()
         .await
         .expect("initialize request");
-    let session_id = response
-        .headers()
-        .get(super::MCP_SESSION_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .expect("server-issued session header");
+    assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(response.headers().get(super::MCP_SESSION_HEADER).is_none());
+    let session_id =
+        initialize_session(&reqwest::Client::new(), &format!("http://{address}/mcp")).await;
     assert_ne!(session_id, "client-chosen-session");
     server.abort();
 }

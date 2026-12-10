@@ -66,6 +66,8 @@ pub async fn run_bridge(endpoint: &str, auth_file: Option<&Path>) -> Result<(), 
         auth_file: auth_file.map(Path::to_path_buf),
         bearer_token: RwLock::new(initial_token),
         session_id: RwLock::new(None),
+        recovery: Default::default(),
+        selection_gate: Default::default(),
     });
 
     forward_process_stdio(state).await

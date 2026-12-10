@@ -213,6 +213,8 @@ async fn bridge_forwards_initialize_session_notifications_and_auth() {
         auth_file: Some(auth_path.clone()),
         bearer_token: RwLock::new(load_bearer_token(Some(&auth_path))),
         session_id: RwLock::new(None),
+        recovery: Default::default(),
+        selection_gate: Default::default(),
     });
 
     for line in [
@@ -267,6 +269,8 @@ async fn bridge_returns_jsonrpc_error_on_unauthorized_without_hanging() {
         auth_file: None,
         bearer_token: RwLock::new(None),
         session_id: RwLock::new(None),
+        recovery: Default::default(),
+        selection_gate: Default::default(),
     });
 
     in_tx
@@ -453,6 +457,8 @@ async fn bridge_forwards_live_sse_tools_list_changed_notifications_and_exits_on_
         auth_file: None,
         bearer_token: RwLock::new(None),
         session_id: RwLock::new(None),
+        recovery: Default::default(),
+        selection_gate: Default::default(),
     });
 
     let bridge_task = tokio::spawn(forward_line_channel(bridge_state, in_rx, out_tx));
@@ -486,4 +492,309 @@ async fn bridge_forwards_live_sse_tools_list_changed_notifications_and_exits_on_
         .expect("bridge task ok")
         .expect("bridge ok");
     server_task.abort();
+}
+
+#[tokio::test]
+async fn bridge_recovers_expired_sessions_single_flight() {
+    use std::time::Duration;
+    #[derive(Default)]
+    struct Mock {
+        initializes: AtomicUsize,
+        initialized: AtomicUsize,
+        calls: AtomicUsize,
+        selections: AtomicUsize,
+        expired: std::sync::atomic::AtomicBool,
+        legacy: std::sync::atomic::AtomicBool,
+        race_started: tokio::sync::Notify,
+        race_release: tokio::sync::Notify,
+    }
+
+    async fn handler(
+        State(state): State<Arc<Mock>>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> axum::response::Response {
+        let session = headers
+            .get(MCP_SESSION_HEADER)
+            .and_then(|v| v.to_str().ok());
+        let method = body["method"].as_str().unwrap_or("");
+        if method == "initialize" {
+            assert!(session.is_none());
+            let generation = state.initializes.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut resp = Json(json!({
+                "jsonrpc":"2.0","id":body["id"],
+                "result":{"protocolVersion":"2025-11-25"}
+            }))
+            .into_response();
+            resp.headers_mut().insert(
+                MCP_SESSION_HEADER,
+                format!("session-{generation}").parse().unwrap(),
+            );
+            return resp;
+        }
+        assert_eq!(
+            headers
+                .get("MCP-Protocol-Version")
+                .and_then(|v| v.to_str().ok()),
+            Some("2025-11-25")
+        );
+        if session == Some("session-1") && state.expired.load(Ordering::SeqCst) {
+            if state.legacy.load(Ordering::SeqCst) {
+                return Json(
+                    json!({"jsonrpc":"2.0","id":body["id"],"error":{"code":-32602,
+                    "data":{"reason":"MCP_SESSION_INVALID","retryable":false}}}),
+                )
+                .into_response();
+            }
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        assert!(session.is_some());
+        if body["id"] == 11 && session == Some("session-2") {
+            state.race_started.notify_one();
+            state.race_release.notified().await;
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        if method == "notifications/initialized" {
+            state.initialized.fetch_add(1, Ordering::SeqCst);
+            return StatusCode::ACCEPTED.into_response();
+        }
+        if body.pointer("/params/name").and_then(Value::as_str) == Some("workspace_select") {
+            state.selections.fetch_add(1, Ordering::SeqCst);
+            return Json(
+                json!({"jsonrpc":"2.0","id":body["id"],"result":{"isError":false,
+                "structuredContent":{"ok":true}}}),
+            )
+            .into_response();
+        }
+        if session == Some("session-2") {
+            assert_eq!(state.initialized.load(Ordering::SeqCst), 2);
+            assert_eq!(state.selections.load(Ordering::SeqCst), 2);
+        }
+        state.calls.fetch_add(1, Ordering::SeqCst);
+        Json(json!({"jsonrpc":"2.0","id":body["id"],"result":{}})).into_response()
+    }
+
+    for legacy in [false, true] {
+        let state = Arc::new(Mock::default());
+        state.legacy.store(legacy, Ordering::SeqCst);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = Router::new()
+            .route("/mcp", post(handler))
+            .with_state(state.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let bridge = Arc::new(BridgeState {
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            endpoint: format!("http://127.0.0.1:{port}/mcp"),
+            auth_file: None,
+            bearer_token: RwLock::new(None),
+            session_id: RwLock::new(None),
+            recovery: Default::default(),
+            selection_gate: Default::default(),
+        });
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(forward_line_channel(bridge, in_rx, out_tx));
+        for message in [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workspace_select","arguments":{"workspace_id":"workspace-1"}}}),
+        ] {
+            in_tx.send(Ok(message.to_string())).unwrap();
+        }
+        for id in [1, 2] {
+            let line = tokio::time::timeout(Duration::from_secs(5), out_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["id"],
+                json!(id)
+            );
+        }
+        state.expired.store(true, Ordering::SeqCst);
+        for id in 3..11 {
+            in_tx
+                .send(Ok(
+                    json!({"jsonrpc":"2.0","id":id,"method":"ping"}).to_string()
+                ))
+                .unwrap();
+        }
+        let mut ids = Vec::new();
+        for _ in 3..11 {
+            let line = tokio::time::timeout(Duration::from_secs(5), out_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            assert!(msg.get("result").is_some(), "{msg}");
+            ids.push(msg["id"].as_u64().unwrap());
+        }
+        ids.sort_unstable();
+        assert_eq!(ids, (3..11).collect::<Vec<_>>());
+        assert_eq!(state.initializes.load(Ordering::SeqCst), 2);
+        assert_eq!(state.calls.load(Ordering::SeqCst), 8);
+        // A rejected request from the old workspace must not be replayed
+        // after a concurrent selection changes the intended destination.
+        in_tx
+            .send(Ok(
+                json!({"jsonrpc":"2.0","id":11,"method":"ping"}).to_string()
+            ))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), state.race_started.notified())
+            .await
+            .unwrap();
+        in_tx
+            .send(Ok(json!({"jsonrpc":"2.0","id":12,"method":"tools/call",
+            "params":{"name":"workspace_select","arguments":{"workspace_id":"workspace-2"}}})
+            .to_string()))
+            .unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(5), out_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["id"], 12);
+        assert_eq!(response["result"]["structuredContent"]["ok"], true);
+        state.race_release.notify_one();
+        let line = tokio::time::timeout(Duration::from_secs(5), out_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let rejected: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(rejected["id"], 11);
+        assert!(rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("workspace selection changed"));
+        assert_eq!(state.initializes.load(Ordering::SeqCst), 2);
+        assert_eq!(state.calls.load(Ordering::SeqCst), 8);
+        drop(in_tx);
+        task.await.unwrap().unwrap();
+        assert!(out_rx.recv().await.is_none());
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn bridge_sse_404_recovers_and_resubscribes() {
+    use axum::response::sse::{Event, Sse};
+    use axum::routing::get;
+    use std::time::Duration;
+
+    struct OneShot(Option<Event>);
+    impl futures_core::Stream for OneShot {
+        type Item = Result<Event, std::convert::Infallible>;
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            std::task::Poll::Ready(self.0.take().map(Ok))
+        }
+    }
+
+    #[derive(Default)]
+    struct Mock {
+        init: AtomicUsize,
+        get: AtomicUsize,
+        ready: AtomicUsize,
+    }
+    async fn mock_post(
+        State(state): State<Arc<Mock>>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> axum::response::Response {
+        if body["method"] == "initialize" {
+            assert!(!headers.contains_key(MCP_SESSION_HEADER));
+            let generation = state.init.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut resp = Json(json!({"jsonrpc":"2.0","id":body["id"],
+                "result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":true}}}})).into_response();
+            resp.headers_mut().insert(
+                MCP_SESSION_HEADER,
+                format!("session-{generation}").parse().unwrap(),
+            );
+            return resp;
+        }
+        if body["method"] == "notifications/initialized" {
+            state.ready.fetch_add(1, Ordering::SeqCst);
+            return StatusCode::ACCEPTED.into_response();
+        }
+        Json(json!({"jsonrpc":"2.0","id":body["id"],"result":{}})).into_response()
+    }
+    async fn mock_get(
+        State(state): State<Arc<Mock>>,
+        headers: HeaderMap,
+    ) -> axum::response::Response {
+        let n = state.get.fetch_add(1, Ordering::SeqCst);
+        let session = headers
+            .get(MCP_SESSION_HEADER)
+            .and_then(|v| v.to_str().ok());
+        if n == 1 {
+            assert_eq!(session, Some("session-1"));
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        if n >= 2 {
+            assert_eq!(session, Some("session-2"));
+            assert!(state.ready.load(Ordering::SeqCst) >= 2);
+        }
+        let event = Event::default().data(
+            json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed",
+            "params":{"session":session}})
+            .to_string(),
+        );
+        Sse::new(OneShot(Some(event))).into_response()
+    }
+
+    let state = Arc::new(Mock::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new()
+        .route("/mcp", get(mock_get).post(mock_post))
+        .with_state(state.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let bridge = Arc::new(BridgeState {
+        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        endpoint: format!("http://127.0.0.1:{port}/mcp"),
+        auth_file: None,
+        bearer_token: RwLock::new(None),
+        session_id: RwLock::new(None),
+        recovery: Default::default(),
+        selection_gate: Default::default(),
+    });
+    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(forward_line_channel(bridge, in_rx, out_tx));
+    for message in [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    ] {
+        in_tx.send(Ok(message.to_string())).unwrap();
+    }
+    let first: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(5), out_rx.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first["id"], json!(1));
+    for expected in ["session-1", "session-2"] {
+        let msg: Value = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(5), out_rx.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(msg["method"], "notifications/tools/list_changed");
+        assert_eq!(msg["params"]["session"], expected);
+    }
+    assert_eq!(state.init.load(Ordering::SeqCst), 2);
+    drop(in_tx);
+    task.await.unwrap().unwrap();
+    server.abort();
 }
