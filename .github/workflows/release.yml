@@ -17,6 +17,11 @@ on:
           - windows
           - linux-desktop
           - linux-headless
+          - artifacts-only
+      reuse_run_id:
+        description: "artifacts-only 模式：同版本历史发布流水线 Run ID"
+        required: false
+        type: string
       macos_runner:
         description: "macOS 构建机器（Intel 避开 ARM64 排队，可交叉编译通用包）"
         type: choice
@@ -31,6 +36,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: release-${{ inputs.release_tag }}
@@ -279,7 +285,8 @@ jobs:
           (needs.build-windows.result == 'success' ||
            needs.build-universal-macos.result == 'success' ||
            needs.build-linux-headless.result == 'success' ||
-           needs.build-linux-desktop.result == 'success') }}
+           needs.build-linux-desktop.result == 'success' ||
+           inputs.platform == 'artifacts-only') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -313,6 +320,38 @@ jobs:
         with:
           name: linux-desktop
           path: dist/linux-desktop
+
+      - name: 复用同源码的历史流水线产物
+        if: inputs.platform == 'artifacts-only'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REUSE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::Provide a valid reuse_run_id"; exit 1; }
+          metadata="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REUSE_RUN_ID")"
+          jq -e '.path == ".github/workflows/release.yml" and .status == "completed"' <<< "$metadata" >/dev/null
+          source_sha="$(jq -r .head_sha <<< "$metadata")"
+          git cat-file -e "$source_sha^{commit}"
+          if ! git diff --quiet "$source_sha" "$GITHUB_SHA" -- . ':(exclude).github/workflows/release.yml'; then
+            echo "::error::Reusable artifacts were built from different application source."
+            exit 1
+          fi
+          # The trusted release workflow uploads these artifacts only after
+          # the corresponding platform has built and passed its checks.
+          artifacts="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$REUSE_RUN_ID/artifacts" --jq '.artifacts[] | select(.expired == false) | .name')"
+          for artifact in windows-exe macos-dmg linux-headless linux-desktop; do
+            if grep -Fxq "$artifact" <<< "$artifacts"; then
+              case "$artifact" in
+                windows-exe) destination=dist/windows ;;
+                macos-dmg) destination=dist/macos ;;
+                linux-headless) destination=dist/linux-headless ;;
+                linux-desktop) destination=dist/linux-desktop ;;
+              esac
+              gh run download "$REUSE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$destination"
+            fi
+          done
 
       - name: 收集成功平台的安装包
         id: assets
