@@ -7,9 +7,34 @@ on:
         description: "要创建或更新的 Release 标签，例如 v0.3.10"
         required: true
         type: string
+      platform:
+        description: "构建平台（补发时选择缺失的平台）"
+        type: choice
+        default: all
+        options:
+          - all
+          - macos
+          - windows
+          - linux-desktop
+          - linux-headless
+      macos_runner:
+        description: "macOS 构建机器（Intel 避开 ARM64 排队，可交叉编译通用包）"
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+      release_notes:
+        description: "可选的版本更新说明"
+        required: false
+        type: string
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ inputs.release_tag }}
+  cancel-in-progress: false
 
 jobs:
   verify-version:
@@ -40,6 +65,7 @@ jobs:
 
   build-windows:
     needs: verify-version
+    if: inputs.platform == 'all' || inputs.platform == 'windows'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -56,6 +82,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          cache-on-failure: true
 
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
@@ -81,7 +108,8 @@ jobs:
 
   build-universal-macos:
     needs: verify-version
-    runs-on: macos-15
+    if: inputs.platform == 'all' || inputs.platform == 'macos'
+    runs-on: ${{ inputs.macos_runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -99,6 +127,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          cache-on-failure: true
 
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
@@ -132,6 +161,7 @@ jobs:
 
   build-linux-headless:
     needs: verify-version
+    if: inputs.platform == 'all' || inputs.platform == 'linux-headless'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -148,6 +178,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          cache-on-failure: true
           key: linux-headless
 
       - name: 运行无 UI 核心测试
@@ -178,6 +209,7 @@ jobs:
 
   build-linux-desktop:
     needs: verify-version
+    if: inputs.platform == 'all' || inputs.platform == 'linux-desktop'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -209,6 +241,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          cache-on-failure: true
           key: linux-desktop
 
       - name: 安装前端依赖与校验
@@ -240,45 +273,85 @@ jobs:
       - build-universal-macos
       - build-linux-headless
       - build-linux-desktop
+    # A missing or cancelled platform must not block other verified artifacts.
+    if: >-
+      ${{ always() && !cancelled() && needs.verify-version.result == 'success' &&
+          (needs.build-windows.result == 'success' ||
+           needs.build-universal-macos.result == 'success' ||
+           needs.build-linux-headless.result == 'success' ||
+           needs.build-linux-desktop.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: 下载 Windows EXE
+        if: needs.build-windows.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: windows-exe
           path: dist/windows
 
       - name: 下载 macOS DMG
+        if: needs.build-universal-macos.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: macos-dmg
           path: dist/macos
 
       - name: 下载 Linux Headless 产物
+        if: needs.build-linux-headless.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: linux-headless
           path: dist/linux-headless
 
       - name: 下载 Linux 桌面产物
+        if: needs.build-linux-desktop.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: linux-desktop
           path: dist/linux-desktop
 
-      - name: 创建 Release 并上传全平台安装包
+      - name: 收集成功平台的安装包
+        id: assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/windows/*.exe dist/macos/*.dmg dist/linux-headless/*.tar.gz dist/linux-headless/SHA256SUMS.txt dist/linux-desktop/deb/*.deb dist/linux-desktop/appimage/*.AppImage)
+          (( ${#files[@]} > 0 ))
+          {
+            echo 'files<<EOF'
+            printf '%s\n' "${files[@]}"
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 检查现有标签与构建源码是否一致
+        env:
+          RELEASE_TAG: ${{ needs.verify-version.outputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only workflow-only changes are allowed when supplementing a release.
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            tag_sha="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+            if ! git diff --quiet "$tag_sha" "$GITHUB_SHA" -- . ':(exclude).github/workflows/release.yml'; then
+              echo "::error::Existing release tag points to different application source; use a new version."
+              exit 1
+            fi
+          fi
+
+      - name: 创建或补充 Release（仅成功平台）
         uses: softprops/action-gh-release@v2
         with:
           repository: ${{ github.repository }}
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ needs.verify-version.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
           name: Coding Tools MCP ${{ needs.verify-version.outputs.release_tag }}
+          body: ${{ inputs.release_notes }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          files: |
-            dist/windows/*.exe
-            dist/macos/*.dmg
-            dist/linux-headless/*.tar.gz
-            dist/linux-headless/SHA256SUMS.txt
-            dist/linux-desktop/deb/*.deb
-            dist/linux-desktop/appimage/*.AppImage
+          files: ${{ steps.assets.outputs.files }}
