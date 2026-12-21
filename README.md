@@ -20,6 +20,8 @@
   <a href="README.md">中文</a> · <a href="README.en.md">English</a> · <a href="https://github.com/lengsukq/coding-tools-mcp/releases/latest">下载最新版</a>
 </p>
 
+> **求职 / Open to work** · 杭州或远程 / Hangzhou or remote · AI 应用、Agent、全栈开发 / AI apps, agents & full-stack · [个人介绍与作品 / About & work](https://blog.lengsu.top/about)
+
 Coding Tools MCP 是面向开发者的 **跨设备 AI 开发工作台与统一 MCP 网关**。
 
 你不需要换掉正在使用的 AI，也不需要为每台电脑重新配置一套开发助手。把 ChatGPT、Codex、Claude Code、Cursor、Gemini 等兼容 MCP 的客户端连接到同一个入口，就能让 AI 在你授权的电脑和服务器上读取项目、修改代码、运行测试、查看 Git，并继续上一次开发任务。
