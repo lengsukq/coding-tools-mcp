@@ -100,6 +100,7 @@ pub fn exec_health_check(ctx: &ToolContext) -> Result<Value, WorkspaceError> {
         yield_time: Duration::from_secs(5),
         max_output: 16_384,
         tty: false,
+        native_shell: false,
         stdin_text: String::new(),
         env_vars: Vec::new(),
     };

@@ -1098,8 +1098,10 @@ mod tests {
         fs::create_dir_all(config.parent().unwrap()).unwrap();
         let original = b"# preserve this comment\nmodel = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"uvx\"\n";
         fs::write(&config, original).unwrap();
-        let mut settings = AppSettings::default();
-        settings.allow_local_noauth = true;
+        let settings = AppSettings {
+            allow_local_noauth: true,
+            ..Default::default()
+        };
         let bin = home.join("coding-tools-mcp");
         let plans = detect_local_harnesses(&home, &settings, &bin);
         assert_eq!(plans.len(), 1);
@@ -1137,8 +1139,10 @@ mod tests {
         let config = home.join(".cursor/mcp.json");
         fs::create_dir_all(config.parent().unwrap()).unwrap();
         fs::write(&config, r#"{"mcpServers":{"other":{"command":"uvx"}}}"#).unwrap();
-        let mut settings = AppSettings::default();
-        settings.allow_local_noauth = true;
+        let settings = AppSettings {
+            allow_local_noauth: true,
+            ..Default::default()
+        };
         let bin = home.join("coding-tools-mcp");
         let plans = detect_local_harnesses(&home, &settings, &bin);
         assert_eq!(plans.len(), 1);

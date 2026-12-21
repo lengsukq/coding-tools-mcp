@@ -102,6 +102,7 @@ pub fn server_info(ctx: &ToolContext, args: &Value) -> Result<Value, WorkspaceEr
         "protocol_version": crate::mcp::LATEST_PROTOCOL_VERSION,
         "supported_protocol_versions": crate::mcp::SUPPORTED_PROTOCOL_VERSIONS,
         "workspace": ctx.workspace.root_display(),
+        "additional_read_directories": ctx.workspace.additional_read_roots().iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>(),
         "permission_mode": ctx.policy.permission_mode.as_str(),
         "permission_source": ctx.policy.permission_source,
         "command_allowlist_enforced": !ctx.policy.skip_permission_gates(),

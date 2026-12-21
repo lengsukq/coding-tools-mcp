@@ -11,8 +11,19 @@ pub(crate) fn resolve_workdir(
 ) -> Result<ResolvedPath, WorkspaceError> {
     let trimmed = if raw.is_empty() { "." } else { raw };
     let path = Path::new(trimmed);
-    if path.components().any(|part| part == Component::ParentDir) {
+    if path.components().any(|part| part == Component::ParentDir)
+        && !workspace.global_edit_enabled()
+    {
         return Err(WorkspaceError::path_outside_workspace());
+    }
+    if workspace.global_edit_enabled() {
+        let resolved = workspace.resolve_read_path(trimmed)?;
+        if !resolved.path.is_dir() {
+            return Err(WorkspaceError::not_a_directory(
+                "workdir is not a directory",
+            ));
+        }
+        return Ok(resolved);
     }
     if !path.is_absolute() {
         return workspace.resolve_existing(trimmed);

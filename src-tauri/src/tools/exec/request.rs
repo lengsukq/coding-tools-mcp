@@ -20,6 +20,7 @@ pub(super) struct CommandRunOptions {
     pub yield_time: Duration,
     pub max_output: usize,
     pub tty: bool,
+    pub native_shell: bool,
     pub stdin_text: String,
     pub env_vars: Vec<(String, String)>,
 }
@@ -33,13 +34,17 @@ impl ExecRequest {
             cmd,
             workdir,
             filesystem_scope,
-            options: CommandRunOptions::from_args(args, ctx.policy.skip_permission_gates()),
+            options: CommandRunOptions::from_args(
+                args,
+                ctx.policy.skip_permission_gates(),
+                ctx.policy.native_terminal && ctx.policy.skip_permission_gates(),
+            ),
         })
     }
 }
 
 impl CommandRunOptions {
-    fn from_args(args: &Value, allow_env: bool) -> Self {
+    fn from_args(args: &Value, allow_env: bool, native_shell: bool) -> Self {
         let timeout_ms = args
             .get("timeout_ms")
             .and_then(Value::as_u64)
@@ -57,6 +62,7 @@ impl CommandRunOptions {
                 .and_then(Value::as_u64)
                 .unwrap_or(12_288) as usize,
             tty: args.get("tty").and_then(Value::as_bool).unwrap_or(false),
+            native_shell,
             stdin_text: args
                 .get("stdin")
                 .and_then(Value::as_str)

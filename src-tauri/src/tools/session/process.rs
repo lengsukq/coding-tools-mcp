@@ -12,8 +12,12 @@ pub struct ExecSession {
     pub(crate) child: AsyncMutex<Option<Child>>,
     pid: Option<u32>,
     pub stdin: AsyncMutex<Option<ChildStdin>>,
+    pty_reader: AsyncMutex<Option<tokio::fs::File>>,
+    pty_writer: AsyncMutex<Option<tokio::fs::File>>,
     stdin_open: Mutex<bool>,
     interactive: bool,
+    #[cfg(unix)]
+    pty_mode: bool,
     high_risk_grant: Option<crate::tools::risk_grant::GrantTicket>,
     stdout: Mutex<RetainedBuffer>,
     stderr: Mutex<RetainedBuffer>,
@@ -37,6 +41,57 @@ impl ExecSession {
         Self::new_with_mode(child, false)
     }
 
+    pub async fn write_input(&self, bytes: &[u8]) -> Result<(), WorkspaceError> {
+        self.ensure_input_authorized()?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if let Some(writer) = self.pty_writer.lock().await.as_mut() {
+            use tokio::io::AsyncWriteExt;
+            writer
+                .write_all(bytes)
+                .await
+                .map_err(|_| WorkspaceError::Tool {
+                    code: "SESSION_CLOSED",
+                    message: "Session terminal is closed.".into(),
+                    category: "runtime",
+                    retryable: false,
+                })?;
+            writer.flush().await.ok();
+            return Ok(());
+        }
+        let mut stdin = self.stdin.lock().await;
+        let writer = stdin.as_mut().ok_or_else(|| WorkspaceError::Tool {
+            code: "SESSION_CLOSED",
+            message: "Session stdin is closed.".into(),
+            category: "runtime",
+            retryable: false,
+        })?;
+        use tokio::io::AsyncWriteExt;
+        writer
+            .write_all(bytes)
+            .await
+            .map_err(|_| WorkspaceError::Tool {
+                code: "SESSION_CLOSED",
+                message: "Session stdin is closed.".into(),
+                category: "runtime",
+                retryable: false,
+            })?;
+        writer.flush().await.ok();
+        Ok(())
+    }
+
+    pub async fn close_input(&self) {
+        use tokio::io::AsyncWriteExt;
+        if let Some(mut writer) = self.pty_writer.lock().await.take() {
+            let _ = writer.shutdown().await;
+        }
+        if let Some(mut stdin) = self.stdin.lock().await.take() {
+            let _ = stdin.shutdown().await;
+        }
+        self.mark_stdin_closed();
+    }
+
     pub fn new_with_mode(mut child: Child, interactive: bool) -> Self {
         let session_id = Uuid::new_v4().to_string();
         let pid = child.id();
@@ -47,8 +102,12 @@ impl ExecSession {
             child: AsyncMutex::new(Some(child)),
             pid,
             stdin: AsyncMutex::new(stdin),
+            pty_reader: AsyncMutex::new(None),
+            pty_writer: AsyncMutex::new(None),
             stdin_open: Mutex::new(stdin_open),
             interactive,
+            #[cfg(unix)]
+            pty_mode: false,
             high_risk_grant: None,
             stdout: Mutex::new(RetainedBuffer::default()),
             stderr: Mutex::new(RetainedBuffer::default()),
@@ -66,6 +125,21 @@ impl ExecSession {
             termination_reason: Mutex::new(None),
             reader_tasks: AsyncMutex::new(Vec::new()),
         }
+    }
+
+    #[cfg(unix)]
+    pub fn new_with_pty(child: Child, reader: tokio::fs::File, writer: tokio::fs::File) -> Self {
+        let mut session = Self::new_with_mode(child, true);
+        *lock_unpoisoned(&session.stdin_open) = true;
+        session.pty_reader = AsyncMutex::new(Some(reader));
+        session.pty_writer = AsyncMutex::new(Some(writer));
+        session.pty_mode = true;
+        session
+    }
+
+    #[cfg(unix)]
+    pub fn uses_pty(&self) -> bool {
+        self.pty_mode
     }
 
     pub(crate) fn with_high_risk_grant(
@@ -94,14 +168,21 @@ impl ExecSession {
     }
 
     pub async fn spawn_readers(self: &Arc<Self>) {
-        let (stdout, stderr, child_opt) = {
+        let (stdout, stderr, child_opt, pty_reader) = {
             let mut guard = self.child.lock().await;
             let stdout = guard.as_mut().and_then(|child| child.stdout.take());
             let stderr = guard.as_mut().and_then(|child| child.stderr.take());
             let child_opt = guard.take();
-            (stdout, stderr, child_opt)
+            let pty_reader = self.pty_reader.lock().await.take();
+            (stdout, stderr, child_opt, pty_reader)
         };
-        if let Some(stream) = stdout {
+        if let Some(stream) = pty_reader {
+            let session = Arc::clone(self);
+            let task = tokio::spawn(async move {
+                session.read_stream(stream, true).await;
+            });
+            self.reader_tasks.lock().await.push(task);
+        } else if let Some(stream) = stdout {
             let session = Arc::clone(self);
             let task = tokio::spawn(async move {
                 session.read_stream(stream, true).await;
@@ -189,6 +270,16 @@ impl ExecSession {
     }
 
     pub(super) async fn request_kill(&self) {
+        #[cfg(unix)]
+        if self.pty_mode {
+            if let Some(pid) = self.pid {
+                // PTY children are session leaders; terminate their process group as well.
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGTERM);
+                }
+                return;
+            }
+        }
         let mut guard = self.child.lock().await;
         if let Some(child) = guard.as_mut() {
             let _ = child.start_kill();
@@ -233,6 +324,14 @@ impl ExecSession {
     pub async fn kill_and_wait(&self) {
         if self.has_exited() {
             return;
+        }
+        #[cfg(unix)]
+        if self.pty_mode {
+            if let Some(pid) = self.pid {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
         }
         let owned_child_result = {
             let mut guard = self.child.lock().await;

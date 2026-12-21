@@ -23,10 +23,18 @@ pub(super) async fn run_command(
     options: &CommandRunOptions,
 ) -> Result<Value, WorkspaceError> {
     let start = Instant::now();
-    let session = spawn_session(ctx, cmd, cwd, options.tty, &options.env_vars).await?;
+    let session = spawn_session(
+        ctx,
+        cmd,
+        cwd,
+        options.tty,
+        options.native_shell,
+        &options.env_vars,
+    )
+    .await?;
     let deadline = start + options.limit;
 
-    write_initial_stdin(&session, options).await?;
+    write_initial_stdin(&session, cmd, options).await?;
 
     if options.yield_time.is_zero() {
         return Ok(background_snapshot(
@@ -48,28 +56,62 @@ async fn spawn_session(
     cmd: &str,
     cwd: &Path,
     tty: bool,
+    native_shell: bool,
     env_vars: &[(String, String)],
 ) -> Result<Arc<ExecSession>, WorkspaceError> {
     let search_path = ctx.executable_path_env();
-    let (program, args) = parse_and_resolve(
-        cmd,
-        cwd,
-        ctx.workspace.root(),
-        &ctx.policy,
-        search_path.as_deref(),
-    )?;
-    let mut command = command_for_program(&program, &args);
-    if let Some(path) = search_path.as_ref() {
-        command.env("PATH", path);
+    let native = native_shell;
+    let mut command = if native {
+        super::platform::native_shell_command(cmd, tty)
+    } else {
+        let (program, args) = parse_and_resolve(
+            cmd,
+            cwd,
+            ctx.workspace.root(),
+            &ctx.policy,
+            search_path.as_deref(),
+        )?;
+        command_for_program(&program, &args)
+    };
+    if !native {
+        if let Some(path) = search_path.as_ref() {
+            command.env("PATH", path);
+        }
     }
     for (key, value) in env_vars {
         command.env(key, value);
     }
-    command
-        .current_dir(platform_command_path(cwd))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    command.current_dir(platform_command_path(cwd));
+    #[cfg(unix)]
+    let (pty_reader, pty_writer) = if tty {
+        let pty =
+            super::platform::create_pty_stdio().map_err(|error| WorkspaceError::ToolDetails {
+                code: "PTY_CREATE_FAILED",
+                message: format!("Failed to create terminal: {error}"),
+                category: "runtime",
+                retryable: true,
+                details: json!({ "suggestion": "检查系统 PTY 资源与当前用户终端权限后重试" }),
+            })?;
+        command
+            .stdin(pty.stdin)
+            .stdout(pty.stdout)
+            .stderr(pty.stderr);
+        super::platform::attach_controlling_terminal(&mut command);
+        (Some(pty.reader), Some(pty.writer))
+    } else {
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        (None, None)
+    };
+    #[cfg(not(unix))]
+    {
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+    }
 
     #[cfg(windows)]
     command
@@ -93,9 +135,17 @@ async fn spawn_session(
             })
         },
     )?;
-    let session = ctx
-        .sessions
-        .insert(ExecSession::new_with_mode(child, tty).with_high_risk_grant(grant.clone()));
+    let session = {
+        #[cfg(unix)]
+        let session = match (pty_reader, pty_writer) {
+            (Some(reader), Some(writer)) => ExecSession::new_with_pty(child, reader, writer),
+            _ => ExecSession::new_with_mode(child, tty),
+        };
+        #[cfg(not(unix))]
+        let session = ExecSession::new_with_mode(child, tty);
+        ctx.sessions
+            .insert(session.with_high_risk_grant(grant.clone()))
+    };
     session.spawn_readers().await;
     if let Some((deadline, mut cancel)) = grant {
         let guarded = session.clone();
@@ -116,28 +166,22 @@ async fn spawn_session(
 
 async fn write_initial_stdin(
     session: &Arc<ExecSession>,
+    cmd: &str,
     options: &CommandRunOptions,
 ) -> Result<(), WorkspaceError> {
-    if options.tty || options.stdin_text.is_empty() {
+    if options.tty && !options.native_shell || !options.tty && options.stdin_text.is_empty() {
         return Ok(());
     }
-    let mut stdin_guard = session.stdin.lock().await;
     session.ensure_input_authorized()?;
-    if let Some(stdin) = stdin_guard.as_mut() {
-        use tokio::io::AsyncWriteExt;
-        stdin
-            .write_all(options.stdin_text.as_bytes())
-            .await
-            .map_err(|_| WorkspaceError::Tool {
-                code: "SESSION_CLOSED",
-                message: "Failed to write stdin.".into(),
-                category: "runtime",
-                retryable: false,
-            })?;
-        let _ = stdin.shutdown().await;
+    let input = if options.tty && options.native_shell {
+        format!("{cmd}\n")
+    } else {
+        options.stdin_text.clone()
+    };
+    session.write_input(input.as_bytes()).await?;
+    if !options.tty {
+        session.close_input().await;
     }
-    *stdin_guard = None;
-    session.mark_stdin_closed();
     Ok(())
 }
 
@@ -352,6 +396,7 @@ mod tests {
             yield_time: Duration::from_secs(10),
             max_output: 4096,
             tty: false,
+            native_shell: false,
             stdin_text: String::new(),
             env_vars: Vec::new(),
         };
@@ -385,7 +430,7 @@ mod tests {
         #[cfg(not(windows))]
         let cmd = r#"sh -c "exit 0""#;
 
-        let session = spawn_session(&ctx, cmd, workspace.path(), false, &[])
+        let session = spawn_session(&ctx, cmd, workspace.path(), false, false, &[])
             .await
             .expect("spawn session");
         let monitor = spawn_timeout_monitor(
@@ -400,5 +445,55 @@ mod tests {
         );
         assert!(session.has_exited());
         ctx.sessions.remove(&session.session_id);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_pty_shell_preserves_environment_across_commands() {
+        let workspace = tempdir().expect("workspace");
+        let harness = tempdir().expect("harness");
+        let mut ctx =
+            ToolContext::for_test(workspace.path().to_path_buf(), harness.path().to_path_buf())
+                .expect("context");
+        ctx.policy.native_terminal = true;
+        ctx.policy.permission_mode = crate::tools::policy::PermissionMode::from("dangerous");
+        let options = CommandRunOptions {
+            limit: Duration::from_secs(20),
+            yield_time: Duration::from_millis(150),
+            max_output: 4096,
+            tty: true,
+            native_shell: true,
+            stdin_text: String::new(),
+            env_vars: Vec::new(),
+        };
+        let first = run_command(
+            &ctx,
+            "export CODING_MCP_PTY_TEST=alive",
+            workspace.path(),
+            &options,
+        )
+        .await
+        .expect("start PTY shell");
+        let session_id = first["session_id"]
+            .as_str()
+            .expect("session id")
+            .to_string();
+        let session = ctx.sessions.get(&session_id).expect("PTY session retained");
+        session
+            .write_input(b"printf '%s\\n' \"$CODING_MCP_PTY_TEST\"\n")
+            .await
+            .expect("send follow-up command");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let snapshot = session.snapshot(4096);
+        assert!(snapshot["interactive"].as_bool().unwrap_or(false));
+        assert!(
+            snapshot["stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("alive"),
+            "{snapshot}"
+        );
+        session.kill_and_wait().await;
+        ctx.sessions.remove(&session_id);
     }
 }

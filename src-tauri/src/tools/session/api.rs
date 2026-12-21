@@ -260,24 +260,7 @@ pub fn write_stdin(store: &SessionStore, args: &Value) -> Result<Value, Workspac
         }
 
         if !chars.is_empty() {
-            let mut stdin_guard = session.stdin.lock().await;
-            session.ensure_input_authorized()?;
-            let stdin = stdin_guard.as_mut().ok_or_else(|| WorkspaceError::Tool {
-                code: "SESSION_CLOSED",
-                message: "Session stdin is closed.".into(),
-                category: "runtime",
-                retryable: false,
-            })?;
-            stdin
-                .write_all(chars.as_bytes())
-                .await
-                .map_err(|_| WorkspaceError::Tool {
-                    code: "SESSION_CLOSED",
-                    message: "Session stdin is closed.".into(),
-                    category: "runtime",
-                    retryable: false,
-                })?;
-            let _ = stdin.flush().await;
+            session.write_input(chars.as_bytes()).await?;
         }
 
         if yield_ms > 0 {
@@ -315,6 +298,13 @@ pub fn kill_session(store: &SessionStore, args: &Value) -> Result<Value, Workspa
         }
         session.mark_termination_reason("killed");
         if let Some(pid) = session.pid() {
+            #[cfg(unix)]
+            if session.uses_pty() {
+                send_pty_session_signal(pid, signal);
+            } else {
+                send_session_signal(pid, signal);
+            }
+            #[cfg(windows)]
             send_session_signal(pid, signal);
         } else {
             session.request_kill().await;

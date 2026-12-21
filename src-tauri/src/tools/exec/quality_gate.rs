@@ -81,6 +81,7 @@ pub(super) fn quality_gate(ctx: &ToolContext, args: &Value) -> Result<Value, Wor
         yield_time: Duration::from_millis(timeout_ms),
         max_output,
         tty: false,
+        native_shell: false,
         stdin_text: String::new(),
         env_vars: Vec::new(),
     };

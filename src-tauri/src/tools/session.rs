@@ -21,6 +21,8 @@ mod store;
 
 pub use api::{kill_session, read_output, write_stdin};
 pub use process::ExecSession;
+#[cfg(unix)]
+use signal::send_pty_session_signal;
 use signal::send_session_signal;
 #[cfg(test)]
 use store::EvictedCommand;

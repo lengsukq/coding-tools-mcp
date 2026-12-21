@@ -67,6 +67,7 @@ fn list_directory(
 ) -> Result<String, WorkspaceError> {
     let target = match args {
         [] => cwd.to_path_buf(),
+        [path] if Path::new(path).is_absolute() => ctx.workspace.resolve_read_path(path)?.path,
         [path] => ctx.workspace.resolve_existing_at(cwd, path)?.path,
         _ => {
             return Err(WorkspaceError::invalid_argument(
