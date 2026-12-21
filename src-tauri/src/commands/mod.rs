@@ -37,9 +37,10 @@ pub use global_gateway::{
 };
 pub use history::list_history_sessions;
 pub use lan_peers::{
-    cancel_lan_pairing_pin, create_lan_pairing_pin, get_lan_peers_overview, pair_lan_peer,
-    probe_lan_peer_address, remove_lan_paired_peer, rename_lan_paired_peer,
-    save_lan_federation_settings, scan_lan_peers, set_lan_paired_peer_enabled,
+    cancel_lan_pairing_pin, create_lan_pairing_pin, get_lan_peers_overview,
+    manage_paired_peer_workspaces, pair_lan_peer, probe_lan_peer_address, remove_lan_paired_peer,
+    rename_lan_paired_peer, save_lan_federation_settings, scan_lan_peers,
+    set_lan_paired_peer_enabled,
 };
 pub use logs::read_workspace_logs;
 pub use planning::{

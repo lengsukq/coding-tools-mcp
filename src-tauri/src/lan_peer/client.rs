@@ -11,6 +11,7 @@ use crate::mcp::gateway::{GatewayError, WorkspaceDescriptor};
 use crate::review::ChangeSet;
 use crate::settings::{AppSettings, PairedPeerConfig};
 use crate::util::time::unix_now_ms;
+use crate::workspace::WorkspaceProfile;
 
 use super::crypto::sign_peer_request;
 use super::identity::{
@@ -830,6 +831,30 @@ pub fn forward_workspace_select(
         }),
     };
     Ok((descriptor, payload))
+}
+
+pub fn manage_peer_workspaces(
+    settings_override: Option<&AppSettings>,
+    device_id: &str,
+    action: &str,
+    workspace_id: Option<&str>,
+    path: Option<&str>,
+    name: Option<String>,
+    profile: Option<WorkspaceProfile>,
+) -> Result<Value, Value> {
+    let (_, response) = dispatch_peer_rpc_sync(
+        settings_override,
+        device_id,
+        PeerRpcRequest::WorkspaceManage {
+            action: action.to_string(),
+            workspace_id: workspace_id.map(str::to_string),
+            path: path.map(str::to_string),
+            name,
+            profile,
+            request_id: json!({ "id": uuid::Uuid::new_v4().to_string() }),
+        },
+    )?;
+    Ok(response.result.unwrap_or_else(|| json!({})))
 }
 
 pub fn forward_workspace_tool(

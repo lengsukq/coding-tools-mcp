@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { WorkspaceProfile } from "$lib/types";
 
 export interface LocalDeviceDto {
   deviceId: string;
@@ -157,4 +158,20 @@ export function setLanPairedPeerEnabled(deviceId: string, enabled: boolean): Pro
 
 export function renameLanPairedPeer(deviceId: string, deviceName: string): Promise<LanOverviewDto> {
   return invoke<LanOverviewDto>("rename_lan_paired_peer", { deviceId, deviceName });
+}
+
+export interface PeerWorkspaceManageResultDto {
+  workspaces?: WorkspaceProfile[];
+  workspace?: WorkspaceProfile;
+}
+
+export function managePairedPeerWorkspaces(input: {
+  deviceId: string;
+  action: "list" | "create" | "update";
+  workspaceId?: string;
+  path?: string;
+  name?: string;
+  profile?: WorkspaceProfile;
+}): Promise<PeerWorkspaceManageResultDto> {
+  return invoke<PeerWorkspaceManageResultDto>("manage_paired_peer_workspaces", input);
 }

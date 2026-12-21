@@ -19,6 +19,7 @@ use crate::tools::workspace::{tool_err, WorkspaceError};
 use crate::tools::{call_tool, wrap_mcp_tool_result};
 use crate::util::text::truncate_utf8_with_ellipsis;
 use crate::util::time::unix_now_ms;
+use crate::workspace::WorkspaceProfile;
 
 use super::crypto::{verify_peer_request_signature, PeerSignatureCheck, ReplayGuard};
 use super::discovery::PeerHelloDto;
@@ -38,6 +39,95 @@ const MAX_SELECT_PROBE_INSTRUCTIONS_BYTES: usize = 16 * 1024;
 #[derive(Clone)]
 struct LanServerState {
     gateway: Arc<GatewayState>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_workspace_manage_rpc(
+    gateway: &GatewayState,
+    lan: &crate::settings::LanFederationConfig,
+    caller_peer: &PairedPeerConfig,
+    source_label: String,
+    request_id: &Value,
+    request_bytes: usize,
+    action: &str,
+    workspace_id: Option<&str>,
+    path: Option<&str>,
+    name: Option<String>,
+    profile: Option<WorkspaceProfile>,
+) -> PeerRpcResponse {
+    if lan.trust_level != "full" {
+        return PeerRpcResponse::err(
+            GatewayError::invalid(
+                "PEER_WORKSPACE_MANAGE_DENIED",
+                "目标设备仅授予只读信任，不能远程新增或修改工作区。",
+            )
+            .to_rpc_error(),
+        );
+    }
+
+    let result = match action {
+        "list" => gateway
+            .registry
+            .list_all()
+            .map(|workspaces| json!({ "workspaces": workspaces })),
+        "create" => path
+            .ok_or_else(|| "新增工作区缺少 path。".to_string())
+            .and_then(|path| {
+                gateway
+                    .registry
+                    .create_profile(path, name)
+                    .map(|workspace| json!({ "workspace": workspace }))
+            }),
+        "update" => profile
+            .ok_or_else(|| "更新工作区缺少 profile。".to_string())
+            .and_then(|profile| {
+                let id = profile.id.clone();
+                gateway.registry.update_profile(profile).map(|workspace| {
+                    gateway.drop_workspace(&id);
+                    json!({ "workspace": workspace })
+                })
+            }),
+        _ => Err(format!("不支持的工作区管理操作: {action}")),
+    };
+
+    let audit_body = json!({
+        "params": {
+            "action": action,
+            "workspace_id": workspace_id,
+            "path": path,
+        }
+    });
+    let audit_call = ToolAuditCall::new(ToolAuditInput {
+        request_id,
+        tool_name: "workspace_manage",
+        session_id: None,
+        auth_method: "lan_peer",
+        client_id: Some(&caller_peer.device_id),
+        request_bytes,
+        body: &audit_body,
+    })
+    .with_peer_context(Some("local".into()), Some(source_label));
+
+    match result {
+        Ok(payload) => {
+            record_tool_call(
+                audit_call,
+                workspace_id.map(str::to_string),
+                &json!({ "result": &payload }),
+            );
+            PeerRpcResponse::ok(payload, None)
+        }
+        Err(message) => {
+            let error =
+                GatewayError::invalid("PEER_WORKSPACE_MANAGE_FAILED", message).to_rpc_error();
+            record_tool_call(
+                audit_call,
+                workspace_id.map(str::to_string),
+                &json!({ "error": &error }),
+            );
+            PeerRpcResponse::err(error)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +158,7 @@ pub struct PeerCatalogResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum PeerRpcRequest {
     SelectProbe {
         workspace_id: String,
@@ -78,6 +169,14 @@ pub enum PeerRpcRequest {
         tool: String,
         arguments: Value,
         caller_session_id: Option<String>,
+        request_id: Value,
+    },
+    WorkspaceManage {
+        action: String,
+        workspace_id: Option<String>,
+        path: Option<String>,
+        name: Option<String>,
+        profile: Option<WorkspaceProfile>,
         request_id: Value,
     },
     ComputerTool {
@@ -583,6 +682,26 @@ fn execute_local_peer_rpc(
             &tool,
             arguments,
             caller_session_id.as_deref(),
+        ),
+        PeerRpcRequest::WorkspaceManage {
+            action,
+            workspace_id,
+            path,
+            name,
+            profile,
+            request_id,
+        } => execute_workspace_manage_rpc(
+            gateway,
+            lan,
+            caller_peer,
+            source_label,
+            &request_id,
+            request_bytes,
+            &action,
+            workspace_id.as_deref(),
+            path.as_deref(),
+            name,
+            profile,
         ),
         PeerRpcRequest::ComputerTool {
             tool,

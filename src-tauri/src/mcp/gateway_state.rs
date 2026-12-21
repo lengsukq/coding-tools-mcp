@@ -275,9 +275,16 @@ impl GatewayState {
         profile: WorkspaceProfile,
         global: &AppSettings,
     ) -> Result<WorkspaceRequestContext, GatewayError> {
-        let workspace = Workspace::new(profile.path.clone().into()).map_err(|error| {
-            GatewayError::invalid("WORKSPACE_UNAVAILABLE", error.message().to_string())
-        })?;
+        let workspace = Workspace::new(profile.path.clone().into())
+            .map_err(|error| {
+                GatewayError::invalid("WORKSPACE_UNAVAILABLE", error.message().to_string())
+            })?
+            .with_additional_read_directories(&profile.runtime.additional_read_directories);
+        let workspace = if profile.id == crate::workspace::DEFAULT_WORKSPACE_ID {
+            workspace.with_global_access(profile.runtime.allow_global_edit)
+        } else {
+            workspace
+        };
         let policy = PolicySettings::from_runtime_and_global(&profile.runtime, global);
         let executable_paths = merge_executable_paths(
             &profile.runtime.executable_paths,

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
 
 use crate::app_state::AppState;
@@ -256,6 +257,31 @@ pub async fn remove_lan_paired_peer(
         lan_peer::notify_peer_unpair(&peer, &secret).await;
     }
     build_lan_overview(&app, false).await
+}
+
+#[tauri::command]
+pub async fn manage_paired_peer_workspaces(
+    device_id: String,
+    action: String,
+    workspace_id: Option<String>,
+    path: Option<String>,
+    name: Option<String>,
+    profile: Option<crate::workspace::WorkspaceProfile>,
+) -> AppResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || -> AppResult<Value> {
+        lan_peer::manage_peer_workspaces(
+            None,
+            &device_id,
+            &action,
+            workspace_id.as_deref(),
+            path.as_deref(),
+            name,
+            profile,
+        )
+        .map_err(|error| AppError::Message(error.to_string()))
+    })
+    .await
+    .map_err(|err| AppError::Message(format!("远程工作区管理任务失败: {err}")))?
 }
 
 #[tauri::command]

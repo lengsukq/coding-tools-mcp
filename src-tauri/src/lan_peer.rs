@@ -20,8 +20,8 @@ pub const SIGNATURE_HEADER: &str = "x-ctm-signature";
 pub use client::{
     federated_device_list, federated_workspace_descriptors, fetch_peer_review,
     forward_computer_tool, forward_workspace_select, forward_workspace_tool, invalidate_peer_cache,
-    list_paired_peer_statuses_async, lookup_remote_workspace_descriptor, notify_peer_unpair,
-    PairedPeerStatusDto,
+    list_paired_peer_statuses_async, lookup_remote_workspace_descriptor, manage_peer_workspaces,
+    notify_peer_unpair, PairedPeerStatusDto,
 };
 pub use discovery::{
     list_discovered_peers, probe_configured_overlay_targets, probe_peer_hello,

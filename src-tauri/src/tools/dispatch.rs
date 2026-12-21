@@ -29,6 +29,35 @@ use ledger::{
 /// **唯一工具执行入口**。MCP `tools/call` 必须且只能调用此函数。
 /// 策略校验、分发、错误格式在此统一，传输层不得另做执行前校验。
 pub fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Value {
+    if ctx.workspace.global_read_only()
+        && !matches!(
+            name,
+            "server_info"
+                | "read_file"
+                | "list_dir"
+                | "list_files"
+                | "search_text"
+                | "grep_text"
+                | "grep"
+                | "view_image"
+                | "get_default_cwd"
+                | "git_status"
+                | "git_log"
+                | "git_diff"
+                | "git_show"
+                | "git_branch"
+                | "git_remote"
+                | "git_blame"
+                | "git_file_history"
+        )
+    {
+        return tool_err(WorkspaceError::Tool {
+            code: "GLOBAL_EDIT_DISABLED",
+            message: "默认工作区处于只读模式，请在设备设置中单独授权编辑。".into(),
+            category: "permission",
+            retryable: false,
+        });
+    }
     let effective_args = apply_default_cwd(ctx, name, args);
     let planning_state = match prepare_planning_stage(ctx, name, &effective_args) {
         Ok(state) => state,

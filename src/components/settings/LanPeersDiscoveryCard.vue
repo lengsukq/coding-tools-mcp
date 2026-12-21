@@ -6,6 +6,7 @@ import ModalDialog from "$src/components/ui/ModalDialog.vue";
 import StatusPill from "$src/components/ui/StatusPill.vue";
 import TextField from "$src/components/ui/TextField.vue";
 import ToggleSwitch from "$src/components/ui/ToggleSwitch.vue";
+import RemoteWorkspaceManager from "./RemoteWorkspaceManager.vue";
 import type { DiscoveredPeerDto, PairedPeerStatusDto } from "$lib/api/lan-peers";
 import { formatPlatformLabel } from "$lib/lan/use-lan-peers";
 
@@ -181,6 +182,7 @@ const emit = defineEmits<{
             </div>
 
             <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <RemoteWorkspaceManager :peer="peer" />
               <ToggleSwitch
                 :model-value="peer.enabled"
                 :label="`启用 ${peer.deviceName}`"
