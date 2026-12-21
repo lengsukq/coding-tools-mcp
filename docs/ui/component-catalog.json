@@ -24,6 +24,7 @@
         "src/components/settings/LanPeersDiscoveryCard.vue",
         "src/components/settings/LocalClientSetup.vue",
         "src/components/settings/PortTunnelCard.vue",
+        "src/components/settings/RemoteWorkspaceManager.vue",
         "src/components/settings/UpstreamImportModal.vue",
         "src/components/settings/UpstreamServerEditorModal.vue",
         "src/components/settings/UpstreamServerListCard.vue",
@@ -46,7 +47,7 @@
         "src/views/ToolAuditView.vue",
         "src/views/WorkspaceView.vue"
       ],
-      "count": 41
+      "count": 42
     },
     {
       "name": "ConfirmDialog",
@@ -110,13 +111,14 @@
         "src/components/audit/AuditOverviewAndRetention.vue",
         "src/components/dashboard/WelcomeGuide.vue",
         "src/components/settings/LanPeersDiscoveryCard.vue",
+        "src/components/settings/RemoteWorkspaceManager.vue",
         "src/components/settings/UpstreamImportModal.vue",
         "src/components/settings/UpstreamServerEditorModal.vue",
         "src/components/settings/UpstreamToolsModal.vue",
         "src/components/ui/ConfirmDialog.vue",
         "src/views/ComponentGalleryView.vue"
       ],
-      "count": 8
+      "count": 9
     },
     {
       "name": "PageHeader",
@@ -226,6 +228,7 @@
         "src/components/settings/GeneralProxyCard.vue",
         "src/components/settings/LanLocalDeviceCard.vue",
         "src/components/settings/LanPeersDiscoveryCard.vue",
+        "src/components/settings/RemoteWorkspaceManager.vue",
         "src/components/settings/UpstreamServerEditorModal.vue",
         "src/components/workspace/RuntimePolicyPanel.vue",
         "src/views/ComponentGalleryView.vue",
@@ -233,7 +236,7 @@
         "src/views/settings/GeneralSettingsView.vue",
         "src/views/settings/SoftwareSettingsView.vue"
       ],
-      "count": 11
+      "count": 12
     },
     {
       "name": "ToggleSwitch",
@@ -242,6 +245,7 @@
         "src/components/settings/GatewayTunnelConfigCard.vue",
         "src/components/settings/LanLocalDeviceCard.vue",
         "src/components/settings/LanPeersDiscoveryCard.vue",
+        "src/components/settings/RemoteWorkspaceManager.vue",
         "src/components/settings/UpstreamImportModal.vue",
         "src/components/settings/UpstreamServerEditorModal.vue",
         "src/components/settings/UpstreamServerListCard.vue",
@@ -252,7 +256,7 @@
         "src/views/settings/GeneralSettingsView.vue",
         "src/views/settings/UpstreamMcpSettingsView.vue"
       ],
-      "count": 12
+      "count": 13
     }
   ],
   "developmentGallery": "/dev/ui"

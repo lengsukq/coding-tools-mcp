@@ -8,6 +8,7 @@ export interface RuntimeConfig {
   inherit_global_execution_policy?: boolean;
   allowed_commands?: string;
   executable_paths?: string;
+  additional_read_directories?: string;
   ai_instructions?: string;
   instruction_sources?: string[];
   skill_sources?: string[];
@@ -18,12 +19,15 @@ export interface RuntimeConfig {
   workspace_local_entries?: boolean;
   workspace_script_extensions?: string;
   allow_high_risk_writes?: boolean;
+  allow_global_edit?: boolean;
+  native_terminal?: boolean;
 }
 
 export interface WorkspaceProfile {
   id: string;
   name: string;
   path: string;
+  enabled: boolean;
   runtime: RuntimeConfig;
 }
 

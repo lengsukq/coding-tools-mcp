@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { ChevronDown, ChevronRight } from "@lucide/vue";
+import { open } from "@tauri-apps/plugin-dialog";
 import AgentContextPicker from "$src/components/settings/AgentContextPicker.vue";
 import BaseButton from "$src/components/ui/BaseButton.vue";
 import SaveBar from "../ui/SaveBar.vue";
@@ -38,6 +39,20 @@ function clonePolicyDraft(source: RuntimePolicyDraft): RuntimePolicyDraft {
   };
 }
 
+async function chooseReadDirectory() {
+  try {
+    const result = await open({ directory: true, multiple: true });
+    if (!result) return;
+    const paths = Array.isArray(result) ? result : [result];
+    draft.additionalReadDirectories = [...new Set([
+      ...draft.additionalReadDirectories.split("\n").map(p => p.trim()).filter(Boolean),
+      ...paths,
+    ])].join("\n");
+  } catch (error) {
+    showToast(String(error), { title: "选择目录失败", kind: "error" });
+  }
+}
+
 function sameStringArray(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index]);
 }
@@ -46,9 +61,12 @@ function isRuntimePolicyEqual(a: RuntimePolicyDraft, b: RuntimePolicyDraft): boo
   return (
     a.toolProfile === b.toolProfile &&
     a.permissionMode === b.permissionMode &&
+    a.nativeTerminal === b.nativeTerminal &&
+    a.allowGlobalEdit === b.allowGlobalEdit &&
     a.inheritGlobalExecutionPolicy === b.inheritGlobalExecutionPolicy &&
     a.allowedCommands === b.allowedCommands &&
     a.executablePaths === b.executablePaths &&
+    a.additionalReadDirectories === b.additionalReadDirectories &&
     a.aiInstructions === b.aiInstructions &&
     a.customInstructionPaths === b.customInstructionPaths &&
     a.customSkillPaths === b.customSkillPaths &&
@@ -135,6 +153,7 @@ function normalizedDraft(): RuntimePolicyDraft {
     ...draft,
     allowedCommands: draft.allowedCommands.trim(),
     executablePaths: draft.executablePaths.trim(),
+    additionalReadDirectories: draft.additionalReadDirectories.trim(),
     aiInstructions: draft.aiInstructions.trim(),
     customInstructionPaths: draft.customInstructionPaths.trim(),
     customSkillPaths: draft.customSkillPaths.trim(),
@@ -234,6 +253,15 @@ useUnsavedChanges("工作区执行策略", dirty, save);
             description="使用「应用设置 → 默认权限与命令白名单」中的全局权限模式与白名单；关闭后可为当前工作区单独覆盖。"
           />
         </div>
+        <div class="ui-inset p-3.5">
+          <ToggleSwitch
+            v-model="draft.nativeTerminal"
+            label="原生终端环境（Login + Interactive Shell）"
+            description="通过设备用户默认 Shell 执行命令，加载 Zsh/Bash 初始化文件，继承 PATH、NVM、Homebrew、JAVA_HOME、Conda、别名与函数。"
+            :disabled="draft.permissionMode !== 'dangerous' || draft.inheritGlobalExecutionPolicy || props.workspaceId === 'default' && !draft.allowGlobalEdit"
+          />
+          <p class="mt-2 text-xs leading-5 text-[var(--ui-text-muted)]">仅在当前工作区明确使用全命令权限时可开启。默认工作区还必须先单独开启全局编辑权限。命令以设备当前用户身份运行；高风险操作仍受本机临时授权控制。macOS/Linux 的 tty 会话使用真实 PTY；Windows 目前使用持久化管道会话。</p>
+        </div>
         <div class="runtime-two-col">
           <SelectField
             v-model="draft.permissionMode"
@@ -247,7 +275,18 @@ useUnsavedChanges("工作区执行策略", dirty, save);
           v-if="!draft.inheritGlobalExecutionPolicy && draft.permissionMode === 'dangerous'"
           class="ui-banner ui-banner--warning text-xs leading-5"
         >
-          全命令权限无需添加命令白名单；程序仍须存在于 PATH 或有效的工作区入口。此模式不会授权工作区以外的目录或 Shell 组合语法。
+          全命令权限无需添加命令白名单；程序仍须存在于 PATH 或有效的工作区入口。此模式不会自动授权工作区以外的目录或 Shell 组合语法。
+        </div>
+        <div class="ui-inset space-y-2 p-3.5">
+          <TextAreaField
+            v-model="draft.additionalReadDirectories"
+            label="额外可访问目录（只读，每行一个）"
+            :rows="4"
+            mono
+            placeholder="/Users/me/Library/Application Support/MyApp&#10;/var/log/myapp"
+            hint="当前工作区的 MCP 客户端可通过绝对路径读取、列出、搜索及查看这些目录中的文件。不会扩大 Patch、Git 或任意命令的权限；请勿授权含敏感数据的整个主目录。"
+          />
+          <BaseButton variant="secondary" size="sm" @click="chooseReadDirectory">选择目录…</BaseButton>
         </div>
         <button type="button" class="ui-list-action" :aria-expanded="showAdvancedExecution" @click="showAdvancedExecution = !showAdvancedExecution">
           <span>{{ showAdvancedExecution ? "收起高级执行配置" : "高级执行配置（工具、命令、PATH）" }}</span>

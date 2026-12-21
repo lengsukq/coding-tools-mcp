@@ -14,7 +14,7 @@ const props = withDefaults(
     workspaceId: string;
     profile: WorkspaceProfile;
     panel?: "project" | "policy" | "context";
-    onSave: (draft: { name: string; path: string; allowHighRiskWrites: boolean }) => Promise<void>;
+    onSave: (draft: { name: string; path: string; enabled: boolean; allowHighRiskWrites: boolean; allowGlobalEdit: boolean }) => Promise<void>;
     onSavePolicy: (draft: RuntimePolicyDraft) => Promise<void>;
     onSaveHistory: (recording: boolean, sessions: number[]) => Promise<void>;
   }>(),
@@ -43,6 +43,7 @@ const policy = computed<RuntimePolicyDraft>(() => ({
   inheritGlobalExecutionPolicy: props.profile.runtime.inherit_global_execution_policy ?? false,
   allowedCommands: props.profile.runtime.allowed_commands ?? "",
   executablePaths: props.profile.runtime.executable_paths ?? "",
+  additionalReadDirectories: props.profile.runtime.additional_read_directories ?? "",
   aiInstructions: props.profile.runtime.ai_instructions ?? "",
   instructionSources: props.profile.runtime.instruction_sources ?? [],
   skillSources: props.profile.runtime.skill_sources ?? [],
@@ -52,6 +53,8 @@ const policy = computed<RuntimePolicyDraft>(() => ({
   disabledSkillIds: props.profile.runtime.disabled_skill_ids ?? [],
   workspaceLocalEntries: props.profile.runtime.workspace_local_entries ?? true,
   workspaceScriptExtensions: props.profile.runtime.workspace_script_extensions ?? ".exe,.bat,.cmd,.ps1",
+  nativeTerminal: props.profile.runtime.native_terminal ?? false,
+  allowGlobalEdit: props.profile.runtime.allow_global_edit ?? false,
 }));
 
 async function save() {

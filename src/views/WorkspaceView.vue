@@ -190,12 +190,13 @@ async function savePolicy(draft: RuntimePolicyDraft) {
 async function saveHistory(recording: boolean, sessions: number[]) {
   await saveWorkspaceGroup((current) => withHistoryContext(current, recording, sessions));
 }
-async function saveWorkspaceSettings(draft: { name: string; path: string; allowHighRiskWrites: boolean }) {
+async function saveWorkspaceSettings(draft: { name: string; path: string; enabled: boolean; allowHighRiskWrites: boolean; allowGlobalEdit: boolean }) {
   await saveWorkspaceGroup((current) => ({
     ...current,
     name: draft.name,
     path: draft.path,
-    runtime: { ...current.runtime, allow_high_risk_writes: draft.allowHighRiskWrites },
+    enabled: draft.enabled,
+    runtime: { ...current.runtime, allow_high_risk_writes: draft.allowHighRiskWrites, allow_global_edit: draft.allowGlobalEdit },
   }));
 }
 

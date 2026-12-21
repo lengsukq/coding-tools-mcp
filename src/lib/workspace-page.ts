@@ -8,6 +8,7 @@ export interface RuntimePolicyDraft {
   inheritGlobalExecutionPolicy: boolean;
   allowedCommands: string;
   executablePaths: string;
+  additionalReadDirectories: string;
   aiInstructions: string;
   instructionSources: string[];
   skillSources: string[];
@@ -17,6 +18,8 @@ export interface RuntimePolicyDraft {
   disabledSkillIds: string[];
   workspaceLocalEntries: boolean;
   workspaceScriptExtensions: string;
+  nativeTerminal: boolean;
+  allowGlobalEdit: boolean;
 }
 
 export type WorkspaceTab = (typeof WORKSPACE_NAV)[number]["value"];
@@ -39,6 +42,8 @@ export function normalizeWorkspaceProfile(profile: WorkspaceProfile): WorkspaceP
       permission_mode: runtime.permission_mode ?? "safe",
       inherit_global_execution_policy: runtime.inherit_global_execution_policy ?? false,
       allow_high_risk_writes: runtime.allow_high_risk_writes ?? false,
+      allow_global_edit: runtime.allow_global_edit ?? false,
+      native_terminal: runtime.native_terminal ?? false,
     },
   };
 }
@@ -61,6 +66,7 @@ export function withRuntimePolicy(
       inherit_global_execution_policy: draft.inheritGlobalExecutionPolicy,
       allowed_commands: draft.allowedCommands,
       executable_paths: draft.executablePaths,
+      additional_read_directories: draft.additionalReadDirectories,
       ai_instructions: draft.aiInstructions,
       instruction_sources: draft.instructionSources,
       skill_sources: draft.skillSources,
@@ -70,6 +76,7 @@ export function withRuntimePolicy(
       disabled_skill_ids: draft.disabledSkillIds,
       workspace_local_entries: draft.workspaceLocalEntries,
       workspace_script_extensions: draft.workspaceScriptExtensions,
+      native_terminal: draft.nativeTerminal,
     },
   };
 }
