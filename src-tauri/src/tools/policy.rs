@@ -68,6 +68,7 @@ pub struct PolicySettings {
     pub workspace_local_entries: bool,
     pub workspace_script_extensions: HashSet<String>,
     pub allow_high_risk_writes: bool,
+    pub native_terminal: bool,
     pub max_patch_bytes: usize,
     pub permission_mode: PermissionMode,
     /// Indicates which persisted settings supplied the effective command mode.
@@ -127,6 +128,9 @@ fn high_risk_external_target(
     arguments: &Value,
     workspace: Option<&Workspace>,
 ) -> bool {
+    if workspace.is_some_and(Workspace::global_edit_enabled) {
+        return false;
+    }
     let name = parts[0]
         .rsplit(['/', '\\'])
         .next()
@@ -234,6 +238,7 @@ impl Default for PolicySettings {
             workspace_local_entries: true,
             workspace_script_extensions: default_workspace_script_extension_set(),
             allow_high_risk_writes: false,
+            native_terminal: false,
             max_patch_bytes: 200_000,
             permission_mode: PermissionMode::trusted(),
             permission_source: "default",
@@ -250,6 +255,7 @@ impl PolicySettings {
                 &runtime.workspace_script_extensions,
             ),
             allow_high_risk_writes: runtime.allow_high_risk_writes,
+            native_terminal: runtime.native_terminal,
             max_patch_bytes: 200_000,
             permission_mode: runtime.permission_mode.clone().into(),
             permission_source: "workspace",
@@ -271,6 +277,7 @@ impl PolicySettings {
                 &runtime.workspace_script_extensions,
             ),
             allow_high_risk_writes: runtime.allow_high_risk_writes,
+            native_terminal: runtime.native_terminal,
             max_patch_bytes: 200_000,
             permission_mode: global.global_permission_mode.clone().into(),
             permission_source: "global",
@@ -452,7 +459,9 @@ pub fn validate_command_for_workspace(
             "禁止删除或递归清空 .git/.github".into(),
         ));
     }
-    if (is_interpreter_mutation && contains_external_path(&parts[1..], workspace))
+    if (is_interpreter_mutation
+        && !workspace.is_some_and(Workspace::global_edit_enabled)
+        && contains_external_path(&parts[1..], workspace))
         || (is_dangerous && high_risk_external_target(&parts, arguments, workspace))
     {
         return Err(PolicyError::WorkspacePathRestricted(

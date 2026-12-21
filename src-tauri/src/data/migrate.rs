@@ -11,6 +11,7 @@ use crate::settings::{
 use crate::util::fs::atomic_write_json;
 use crate::util::time::unix_now_secs;
 use crate::workspace::legacy_import::import_legacy_profiles_if_empty;
+use crate::workspace::{WorkspaceProfile, DEFAULT_WORKSPACE_ID};
 
 use super::model::{AppData, LegacyProfilesOnlyFile};
 
@@ -31,6 +32,24 @@ pub(super) struct LoadedAppData {
     pub data: AppData,
     pub existed_before: bool,
     pub needs_persist: bool,
+}
+
+/// Ensure every installation has the same stable default workspace entry.
+/// Existing user-created profiles and an already customized default profile are
+/// left untouched; the default is not added to `last_workspace_id`.
+fn ensure_default_workspace(data: &mut AppData) -> bool {
+    if data
+        .profiles
+        .iter()
+        .any(|profile| profile.id == DEFAULT_WORKSPACE_ID)
+    {
+        return false;
+    }
+    let Some(profile) = WorkspaceProfile::default_workspace() else {
+        return false;
+    };
+    data.profiles.push(profile);
+    true
 }
 
 pub fn data_file_path() -> AppResult<PathBuf> {
@@ -291,9 +310,13 @@ pub(super) fn load_for_store_at(
 
         let migrated =
             apply_global_runtime_defaults(&mut data) | apply_global_mcp_migration(&mut data);
+        let default_workspace_added = ensure_default_workspace(&mut data);
         let removed_obsolete_actions = strip_obsolete_actions_secrets(&mut data);
-        let needs_persist =
-            migrated || imported > 0 || had_obsolete_actions_json || removed_obsolete_actions;
+        let needs_persist = migrated
+            || default_workspace_added
+            || imported > 0
+            || had_obsolete_actions_json
+            || removed_obsolete_actions;
 
         return Ok(LoadedAppData {
             data,
@@ -329,6 +352,7 @@ pub(super) fn load_for_store_at(
 
     apply_global_runtime_defaults(&mut data);
     apply_global_mcp_migration(&mut data);
+    ensure_default_workspace(&mut data);
     strip_obsolete_actions_secrets(&mut data);
 
     Ok(LoadedAppData {
@@ -432,6 +456,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_workspace_is_added_once_disabled_and_never_selected() {
+        let Some(home) = dirs::home_dir() else {
+            return;
+        };
+        let mut data = AppData::default();
+
+        assert!(ensure_default_workspace(&mut data));
+        let profile = data
+            .profiles
+            .iter()
+            .find(|profile| profile.id == DEFAULT_WORKSPACE_ID)
+            .expect("default workspace exists");
+        assert_eq!(profile.name, "默认工作区");
+        assert_eq!(PathBuf::from(&profile.path), home);
+        assert!(!profile.enabled);
+        assert_eq!(profile.runtime.tool_profile, "advanced");
+        assert_eq!(profile.runtime.permission_mode, "dangerous");
+        assert!(!profile.runtime.inherit_global_execution_policy);
+        assert!(!profile.runtime.allow_high_risk_writes);
+        assert!(!profile.runtime.allow_global_edit);
+        assert!(profile.runtime.allowed_commands.is_empty());
+        assert!(data.last_workspace_id.is_empty());
+
+        assert!(!ensure_default_workspace(&mut data));
+        assert_eq!(data.profiles.len(), 1);
+    }
+
+    #[test]
     fn write_data_replaces_existing_file_without_leaving_temp_files() {
         let dir = tempfile::tempdir().expect("temp data dir");
         let path = dir.path().join("profiles.json");
@@ -499,6 +551,7 @@ mod tests {
         let legacy_profiles = dir.path().join(LEGACY_PROFILES_FILE);
         let mut legacy_ws =
             crate::workspace::WorkspaceProfile::new("/tmp/legacy-ws".into(), Some("legacy".into()));
+        let legacy_workspace_id = legacy_ws.id.clone();
         legacy_ws.auth.auth_type = "bearer".into();
         legacy_ws.runtime.inherit_global_execution_policy = false;
         let payload = serde_json::json!({
@@ -518,7 +571,7 @@ mod tests {
         let target = dir.path().join("data").join("profiles.json");
         let loaded = load_or_migrate_at(dir.path(), &target, false)
             .expect("legacy load_or_migrate should succeed");
-        assert_eq!(loaded.profiles.len(), 1);
+        assert_eq!(loaded.profiles.len(), 2);
         assert_eq!(
             loaded.global_runtime_defaults_version,
             GLOBAL_RUNTIME_DEFAULTS_VERSION
@@ -528,7 +581,18 @@ mod tests {
             GLOBAL_MCP_MIGRATION_VERSION
         );
         assert_eq!(loaded.global_mcp_auth_type, "bearer");
-        assert!(loaded.profiles[0].runtime.inherit_global_execution_policy);
+        let migrated_legacy = loaded
+            .profiles
+            .iter()
+            .find(|profile| profile.id == legacy_workspace_id)
+            .expect("legacy workspace remains present");
+        assert!(migrated_legacy.runtime.inherit_global_execution_policy);
+        let default_workspace = loaded
+            .profiles
+            .iter()
+            .find(|profile| profile.id == DEFAULT_WORKSPACE_ID)
+            .expect("default workspace is added during migration");
+        assert!(!default_workspace.enabled);
     }
 
     #[test]

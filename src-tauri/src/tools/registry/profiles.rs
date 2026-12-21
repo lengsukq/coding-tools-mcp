@@ -220,7 +220,7 @@ fn compact_description<'a>(name: &str, fallback: &'a str) -> &'a str {
         "read_file" => "Read a bounded UTF-8 text range from a workspace file.",
         "search_text" | "grep_text" => "Search workspace text with bounded previews.",
         "apply_patch" => "Apply a workspace patch and return a change summary.",
-        "exec_command" => "Run an allowed workspace command with bounded output.",
+        "exec_command" => "Run an allowed workspace command with bounded output. Set tty=true to create a persistent interactive PTY session on macOS/Linux; continue it with write_stdin and inspect it with read_output.",
         "write_stdin" => "Write to a running command session with bounded output.",
         "read_output" => "Read a bounded page from a command output session.",
         "git_diff" => "Return bounded Git diff output.",

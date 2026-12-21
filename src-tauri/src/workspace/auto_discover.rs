@@ -143,6 +143,7 @@ pub fn discover_unregistered_git_workspaces(
                 id,
                 name: display_name,
                 path: canon_child.to_string_lossy().into_owned(),
+                enabled: true,
                 tunnel: TunnelConfig::default(),
                 auth: AuthConfig::default(),
                 runtime: RuntimeConfig::default(),

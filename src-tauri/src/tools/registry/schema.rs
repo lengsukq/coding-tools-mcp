@@ -481,7 +481,7 @@ fn exec_schema(name: &str) -> Option<Value> {
                 "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 600000, "default": 30000 },
                 "max_output_bytes": { "type": "integer", "minimum": 1024, "maximum": 1048576, "default": 12288 },
                 "yield_time_ms": { "type": "integer", "minimum": 0, "maximum": 30000, "default": 1000 },
-                "tty": { "type": "boolean", "default": false },
+                "tty": { "type": "boolean", "default": false, "description": "Create a persistent interactive terminal session. Uses a real PTY on macOS/Linux; continue input with write_stdin." },
                 "stdin": { "type": "string", "default": "" },
                 "env": {
                     "type": "object",

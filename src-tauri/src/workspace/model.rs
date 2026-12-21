@@ -5,6 +5,10 @@ pub struct WorkspaceProfile {
     pub id: String,
     pub name: String,
     pub path: String,
+    /// Whether this workspace is exposed to MCP clients and available for selection.
+    /// The desktop UI still lists disabled workspaces so owners can re-enable them.
+    #[serde(default = "default_workspace_enabled")]
+    pub enabled: bool,
     /// 0.2 legacy transport config. Read only for 0.3 migration and never persisted again.
     #[serde(default, skip_serializing)]
     pub tunnel: TunnelConfig,
@@ -126,6 +130,9 @@ pub struct RuntimeConfig {
     /// Additional executable search paths for workspace runtime commands.
     #[serde(default)]
     pub executable_paths: String,
+    /// Explicit, workspace-specific directory grants for read-only file tools.
+    #[serde(default)]
+    pub additional_read_directories: String,
     /// Workspace-level instructions injected into agent context.
     #[serde(default)]
     pub ai_instructions: String,
@@ -154,6 +161,11 @@ pub struct RuntimeConfig {
     /// their existing confirmation / policy gates.
     #[serde(default)]
     pub allow_high_risk_writes: bool,
+    #[serde(default)]
+    pub allow_global_edit: bool,
+    /// Launch command requests through the user's login + interactive shell.
+    #[serde(default)]
+    pub native_terminal: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,6 +223,12 @@ fn default_workspace_script_extensions() -> String {
     ".exe,.bat,.cmd,.ps1".to_string()
 }
 
+fn default_workspace_enabled() -> bool {
+    true
+}
+
+pub const DEFAULT_WORKSPACE_ID: &str = "default";
+
 impl RuntimeConfig {
     pub(crate) fn uses_legacy_default_execution_policy(&self) -> bool {
         self.permission_mode == default_permission_mode()
@@ -254,6 +272,7 @@ impl Default for RuntimeConfig {
             inherit_global_execution_policy: true,
             allowed_commands: default_allowed_commands(),
             executable_paths: String::new(),
+            additional_read_directories: String::new(),
             ai_instructions: String::new(),
             instruction_sources: Vec::new(),
             skill_sources: Vec::new(),
@@ -264,6 +283,8 @@ impl Default for RuntimeConfig {
             workspace_local_entries: default_workspace_local_entries(),
             workspace_script_extensions: default_workspace_script_extensions(),
             allow_high_risk_writes: false,
+            allow_global_edit: false,
+            native_terminal: false,
         }
     }
 }
@@ -283,10 +304,29 @@ impl WorkspaceProfile {
             id: uuid::Uuid::new_v4().to_string().replace('-', ""),
             name: label,
             path: cleaned,
+            enabled: true,
             tunnel: TunnelConfig::default(),
             auth: AuthConfig::default(),
             runtime: RuntimeConfig::default(),
         }
+    }
+
+    /// A pre-created, opt-in workspace rooted at the current user's home directory.
+    /// It is intentionally disabled and never selected automatically.
+    pub fn default_workspace() -> Option<Self> {
+        let home = dirs::home_dir()?;
+        let mut profile = Self::new(
+            home.to_string_lossy().into_owned(),
+            Some("默认工作区".into()),
+        );
+        profile.id = DEFAULT_WORKSPACE_ID.into();
+        profile.enabled = false;
+        profile.runtime.tool_profile = "advanced".into();
+        profile.runtime.inherit_global_execution_policy = false;
+        profile.runtime.permission_mode = "dangerous".into();
+        profile.runtime.allowed_commands.clear();
+        profile.runtime.allow_high_risk_writes = false;
+        Some(profile)
     }
 }
 

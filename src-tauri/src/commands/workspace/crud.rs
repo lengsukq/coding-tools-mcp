@@ -28,7 +28,7 @@ pub async fn create_workspace(
 }
 
 #[tauri::command]
-pub async fn update_workspace(app: AppHandle, profile: WorkspaceProfile) -> AppResult<()> {
+pub async fn update_workspace(app: AppHandle, mut profile: WorkspaceProfile) -> AppResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<AppState>().with_data(|store| {
             if store.get(&profile.id).is_none() {
@@ -36,6 +36,16 @@ pub async fn update_workspace(app: AppHandle, profile: WorkspaceProfile) -> AppR
                     "workspace not found: {}",
                     profile.id
                 )));
+            }
+            if store.get(&profile.id).is_some_and(|old| {
+                old.runtime.additional_read_directories
+                    != profile.runtime.additional_read_directories
+            }) {
+                profile.runtime.additional_read_directories =
+                    crate::tools::workspace::Workspace::normalize_read_directories(
+                        &profile.runtime.additional_read_directories,
+                    )
+                    .map_err(|error| AppError::Message(error.message()))?;
             }
             store.update(profile)
         })
@@ -55,6 +65,11 @@ pub async fn open_workspace_directory(path: String) -> AppResult<()> {
 #[tauri::command]
 pub async fn delete_workspace(app: AppHandle, id: String) -> AppResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
+        if id == crate::workspace::DEFAULT_WORKSPACE_ID {
+            return Err(AppError::Message(
+                "默认工作区为系统预置项，不能删除；可以停用或修改其目录。".into(),
+            ));
+        }
         let state = app.state::<AppState>();
         let raw_path = state.workspace_path(&id)?;
         let workspace_path = raw_path.canonicalize().unwrap_or(raw_path);
